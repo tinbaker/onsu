@@ -5,6 +5,8 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.onsu.data.local.entities.DownloadedTrackEntity
+import com.onsu.data.local.entities.GameChartEntity
+import com.onsu.data.local.entities.GameScoreEntity
 import com.onsu.data.local.entities.LikedTrackEntity
 import com.onsu.data.local.entities.PlaybackSessionEntity
 import com.onsu.data.local.entities.PlaylistEntity
@@ -116,4 +118,59 @@ interface UserDao {
 
     @Query("DELETE FROM users")
     suspend fun clearUser()
+}
+
+/**
+ * Immutable chart store. `IGNORE` makes `getOrCreate()` race-safe: if two coroutines
+ * generate the same key at once, both produce a byte-identical chart (the generator
+ * is pinned/deterministic) and the loser's insert is simply discarded.
+ */
+@Dao
+interface GameChartDao {
+    @Query(
+        "SELECT * FROM game_charts " +
+            "WHERE songId = :songId AND difficulty = :difficulty AND chartVersion = :chartVersion " +
+            "LIMIT 1"
+    )
+    suspend fun getChart(
+        songId: String,
+        difficulty: String,
+        chartVersion: Int
+    ): GameChartEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertChart(chart: GameChartEntity): Long
+}
+
+@Dao
+interface GameScoreDao {
+    @Insert
+    suspend fun insertScore(score: GameScoreEntity): Long
+
+    /** Top 10 for one song + difficulty, restricted to the current chart version. */
+    @Query(
+        "SELECT * FROM game_scores " +
+            "WHERE songId = :songId AND difficulty = :difficulty AND chartVersion = :chartVersion " +
+            "ORDER BY score DESC, playedAt ASC LIMIT 10"
+    )
+    fun topScores(
+        songId: String,
+        difficulty: String,
+        chartVersion: Int
+    ): Flow<List<GameScoreEntity>>
+
+    /** Same ranking, once, for results screens and tests that do not need a Flow. */
+    @Query(
+        "SELECT * FROM game_scores " +
+            "WHERE songId = :songId AND difficulty = :difficulty AND chartVersion = :chartVersion " +
+            "ORDER BY score DESC, playedAt ASC LIMIT 10"
+    )
+    suspend fun topScoresOnce(
+        songId: String,
+        difficulty: String,
+        chartVersion: Int
+    ): List<GameScoreEntity>
+
+    @Query("SELECT COUNT(*) FROM game_scores")
+    suspend fun countAll(): Int
 }

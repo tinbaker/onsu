@@ -2,6 +2,7 @@ package com.onsu.i18n
 
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.onsu.data.models.TasteLevel
+import com.onsu.game.chart.Difficulty
 
 /**
  * Ngôn ngữ giao diện. Mặc định là tiếng Anh vì catalog nhạc (Audius/Jamendo) chủ
@@ -147,7 +148,8 @@ interface AppStrings {
     val themeLabel: String
     val themeDark: String
     val themeLight: String
-    val themeSystem: String
+    val hapticsLabel: String
+    val hapticsBody: String
     val tasteSectionTitle: String
     val tasteSectionBody: String
     val redoOnboarding: String
@@ -206,6 +208,49 @@ interface AppStrings {
     val deleteDownloadFailed: String
     val savedDownload: String
     val localScanError: String
+
+    // Audition-style rhythm game
+    val navGame: String
+    val gameSetupTitle: String
+    val gameSetupSubtitle: String
+    val gameHowTo: String
+    val gameDifficultyLabel: String
+    val gameDifficultyEasy: String
+    val gameDifficultyNormal: String
+    val gameDifficultyExpert: String
+    val gameDifficultyAsian: String
+    val gamePickSong: String
+    val gamePickSongHint: String
+    val gamePickDifficulty: String
+    val gamePickDifficultyHint: String
+    val gameSelectedSong: String
+    val gameSearch: String
+    val gameFilterOnline: String
+    val gameFilterDevice: String
+    val gameNoMatches: String
+    val gameNoOnlineSongs: String
+    val gameNoSongs: String
+    val gameStart: String
+    val gameBeat: String
+    val gameCombo: String
+    val gamePhrase: String
+    val gameScoreLabel: String
+    val gameRankLabel: String
+    val gamePaused: String
+    val gameResume: String
+    val gameQuit: String
+    val gameQuitTitle: String
+    val gameQuitBody: String
+    val gameResultsTitle: String
+    val gameAccuracy: String
+    val gameMaxCombo: String
+    val gamePhrases: String
+    val gameLeaderboard: String
+    val gameNoScores: String
+    val gameReplay: String
+    val gameBackToSongs: String
+    val gamePlayFromPlayer: String
+    val gameLoading: String
 }
 
 object EnglishStrings : AppStrings {
@@ -250,7 +295,7 @@ object EnglishStrings : AppStrings {
     override val reloadSuggestions = "Reload suggestions"
     override val reloading = "Reloading…"
     override val pagingMore = "Scroll for 10 more tracks"
-    override val pagingEnd = "No more suggestions this session · pull down to refresh"
+    override val pagingEnd = "No more suggestions this session · pull up or down to refresh"
 
     override val stepLabel = "Step %s"
     override val stepCounter = "1/2"
@@ -320,7 +365,8 @@ object EnglishStrings : AppStrings {
     override val themeLabel = "Theme"
     override val themeDark = "Dark"
     override val themeLight = "Light"
-    override val themeSystem = "System"
+    override val hapticsLabel = "Beat vibration"
+    override val hapticsBody = "Vibrate the phone on every BEAT press in Auditsu!."
     override val tasteSectionTitle = "MUSIC TASTE"
     override val tasteSectionBody =
         "Change your listening style by picking 3–5 favourite genres again."
@@ -380,6 +426,53 @@ object EnglishStrings : AppStrings {
     override val savedDownload = "Saved '%s' (%s MB) to Music/Onsu"
     override val localScanError =
         "Couldn't read your audio library. Check permission and scan again."
+
+    override val navGame = "Game"
+    override val gameSetupTitle = "Auditsu!"
+    override val gameSetupSubtitle =
+        "Pick a song and a difficulty. The arrow chart is generated once and stored on this device, so every replay is identical."
+    override val gameHowTo =
+        "Enter the arrows in order, then hit BEAT as the bar reaches the glowing zone. Red arrows mean press the OPPOSITE direction."
+    override val gameDifficultyLabel = "DIFFICULTY"
+    override val gameDifficultyEasy = "Easy"
+    override val gameDifficultyNormal = "Normal"
+    override val gameDifficultyExpert = "Expert"
+    override val gameDifficultyAsian = "Asian"
+    override val gamePickSong = "CHOOSE A SONG"
+    override val gamePickSongHint = "Tap a song to continue."
+    override val gamePickDifficulty = "PICK A DIFFICULTY"
+    override val gamePickDifficultyHint = "Choose a difficulty to unlock Start."
+    override val gameSelectedSong = "SELECTED SONG"
+    override val gameSearch = "Search songs"
+    override val gameFilterOnline = "Online"
+    override val gameFilterDevice = "On device"
+    override val gameNoMatches = "No songs match that search."
+    override val gameNoOnlineSongs =
+        "No online songs yet. Open Discover once to load them, or check your connection."
+    override val gameNoSongs =
+        "No playable songs yet. Add music on your device or load suggestions first."
+    override val gameStart = "Start run"
+    override val gameBeat = "BEAT"
+    override val gameCombo = "COMBO"
+    override val gamePhrase = "Phrase %d / %d"
+    override val gameScoreLabel = "SCORE"
+    override val gameRankLabel = "RANK"
+    override val gamePaused = "Paused"
+    override val gameResume = "Resume"
+    override val gameQuit = "Quit"
+    override val gameQuitTitle = "Quit this run?"
+    override val gameQuitBody =
+        "This run won't be saved, so it won't appear on the leaderboard."
+    override val gameResultsTitle = "Results"
+    override val gameAccuracy = "Accuracy"
+    override val gameMaxCombo = "Max combo"
+    override val gamePhrases = "Phrases"
+    override val gameLeaderboard = "TOP 10 · THIS DEVICE"
+    override val gameNoScores = "No scores yet — be the first."
+    override val gameReplay = "Play again"
+    override val gameBackToSongs = "Choose another song"
+    override val gamePlayFromPlayer = "Play Auditsu!"
+    override val gameLoading = "Preparing chart…"
 }
 
 object VietnameseStrings : AppStrings {
@@ -424,7 +517,7 @@ object VietnameseStrings : AppStrings {
     override val reloadSuggestions = "Tải lại gợi ý"
     override val reloading = "Đang tải lại…"
     override val pagingMore = "Cuộn tiếp để tải thêm 10 bài"
-    override val pagingEnd = "Đã hết gợi ý cho phiên này · kéo xuống để làm mới"
+    override val pagingEnd = "Đã hết gợi ý cho phiên này · kéo lên hoặc xuống để làm mới"
 
     override val stepLabel = "Bước %s"
     override val stepCounter = "1/2"
@@ -494,7 +587,8 @@ object VietnameseStrings : AppStrings {
     override val themeLabel = "Giao diện"
     override val themeDark = "Tối"
     override val themeLight = "Sáng"
-    override val themeSystem = "Hệ thống"
+    override val hapticsLabel = "Rung khi gõ nhịp"
+    override val hapticsBody = "Rung máy mỗi lần gõ BEAT trong Auditsu!."
     override val tasteSectionTitle = "GU ÂM NHẠC"
     override val tasteSectionBody =
         "Đổi phong cách nghe nhạc bằng cách chọn lại 3–5 thể loại yêu thích."
@@ -554,6 +648,53 @@ object VietnameseStrings : AppStrings {
     override val savedDownload = "Đã lưu '%s' (%s MB) vào thư mục Music/Onsu"
     override val localScanError =
         "Không đọc được thư viện âm thanh. Hãy kiểm tra quyền và quét lại."
+
+    override val navGame = "Trò chơi"
+    override val gameSetupTitle = "Auditsu!"
+    override val gameSetupSubtitle =
+        "Chọn bài hát và độ khó. Chuỗi mũi tên được sinh đúng một lần và lưu trên máy, nên mỗi lần chơi lại đều giống hệt nhau."
+    override val gameHowTo =
+        "Bấm các mũi tên theo đúng thứ tự, rồi bấm BEAT khi thanh chạy tới vùng sáng. Mũi tên đỏ nghĩa là bấm hướng NGƯỢC LẠI."
+    override val gameDifficultyLabel = "ĐỘ KHÓ"
+    override val gameDifficultyEasy = "Dễ"
+    override val gameDifficultyNormal = "Thường"
+    override val gameDifficultyExpert = "Khó"
+    override val gameDifficultyAsian = "Asian"
+    override val gamePickSong = "CHỌN BÀI HÁT"
+    override val gamePickSongHint = "Bấm vào một bài để tiếp tục."
+    override val gamePickDifficulty = "CHỌN ĐỘ KHÓ"
+    override val gamePickDifficultyHint = "Chọn độ khó để mở nút Bắt đầu."
+    override val gameSelectedSong = "BÀI ĐÃ CHỌN"
+    override val gameSearch = "Tìm bài hát"
+    override val gameFilterOnline = "Online"
+    override val gameFilterDevice = "Trong máy"
+    override val gameNoMatches = "Không có bài nào khớp với tìm kiếm."
+    override val gameNoOnlineSongs =
+        "Chưa có bài online. Hãy mở tab Khám phá một lần hoặc kiểm tra kết nối mạng."
+    override val gameNoSongs =
+        "Chưa có bài nào phát được. Hãy thêm nhạc vào máy hoặc tải gợi ý trước."
+    override val gameStart = "Bắt đầu chơi"
+    override val gameBeat = "BEAT"
+    override val gameCombo = "COMBO"
+    override val gamePhrase = "Cụm %d / %d"
+    override val gameScoreLabel = "ĐIỂM"
+    override val gameRankLabel = "HẠNG"
+    override val gamePaused = "Đang tạm dừng"
+    override val gameResume = "Tiếp tục"
+    override val gameQuit = "Thoát"
+    override val gameQuitTitle = "Thoát lượt chơi này?"
+    override val gameQuitBody =
+        "Lượt chơi sẽ không được lưu nên không xuất hiện trên bảng xếp hạng."
+    override val gameResultsTitle = "Kết quả"
+    override val gameAccuracy = "Độ chính xác"
+    override val gameMaxCombo = "Combo cao nhất"
+    override val gamePhrases = "Số cụm"
+    override val gameLeaderboard = "TOP 10 · MÁY NÀY"
+    override val gameNoScores = "Chưa có điểm nào — hãy là người đầu tiên."
+    override val gameReplay = "Chơi lại"
+    override val gameBackToSongs = "Chọn bài khác"
+    override val gamePlayFromPlayer = "Chơi Auditsu!"
+    override val gameLoading = "Đang chuẩn bị chuỗi mũi tên…"
 }
 
 val LocalStrings = staticCompositionLocalOf<AppStrings> { EnglishStrings }
@@ -567,4 +708,12 @@ fun AppStrings.tasteLabel(level: TasteLevel): String = when (level) {
     TasteLevel.FAMILIAR -> tasteFamiliar
     TasteLevel.BALANCED -> tasteBalanced
     TasteLevel.EXPLORE -> tasteExplore
+}
+
+/** Difficulty names live here so a new locale can never silently fall back to English. */
+fun AppStrings.difficultyLabel(difficulty: Difficulty): String = when (difficulty) {
+    Difficulty.EASY -> gameDifficultyEasy
+    Difficulty.NORMAL -> gameDifficultyNormal
+    Difficulty.EXPERT -> gameDifficultyExpert
+    Difficulty.ASIAN -> gameDifficultyAsian
 }

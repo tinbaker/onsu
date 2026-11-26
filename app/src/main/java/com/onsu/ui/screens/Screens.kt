@@ -58,6 +58,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -76,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -106,6 +109,7 @@ import com.onsu.ui.components.CharacterBubble
 import com.onsu.ui.components.DownloadAwareTrackRow
 import com.onsu.ui.components.LevelSegmented
 import com.onsu.ui.components.TrackRow
+import com.onsu.ui.components.rememberBottomOverscrollRefresh
 import com.onsu.ui.theme.AppThemeMode
 import com.onsu.ui.theme.MixtapeTokens
 import com.onsu.ui.theme.MixtapeTypography
@@ -372,6 +376,13 @@ fun MainAutoPlaylistScreen(
         onLoadMore()
     }
 
+    // Mirror of pull-to-refresh at the other end: once the list is exhausted, an
+    // extra upward drag reloads the suggestions.
+    val bottomRefresh = rememberBottomOverscrollRefresh(
+        enabled = !isRefreshing,
+        onRefresh = onRefresh
+    )
+
     Column(modifier = Modifier.fillMaxSize().testTag("screen_main_auto_playlist")) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -464,7 +475,7 @@ fun MainAutoPlaylistScreen(
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(bottom = 80.dp),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().nestedScroll(bottomRefresh)
                 ) {
                     items(queue.size, key = { index -> queue[index].id }) { index ->
                         val track = queue[index]
@@ -485,12 +496,33 @@ fun MainAutoPlaylistScreen(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = if (canLoadMore) strings.pagingMore else strings.pagingEnd,
-                                style = MixtapeTypography.labelSmall,
-                                color = MixtapeTokens.TextSecondary,
-                                textAlign = TextAlign.Center
-                            )
+                            // A bottom-overscroll reload happens at the BOTTOM of the
+                            // list, where the top pull indicator is not visible. Show
+                            // the progress here instead.
+                            if (isRefreshing) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MixtapeTokens.AccentPrimary
+                                    )
+                                    Text(
+                                        text = strings.reloading,
+                                        style = MixtapeTypography.labelSmall,
+                                        color = MixtapeTokens.TextSecondary
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = if (canLoadMore) strings.pagingMore else strings.pagingEnd,
+                                    style = MixtapeTypography.labelSmall,
+                                    color = MixtapeTokens.TextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
@@ -980,7 +1012,9 @@ fun SettingsScreen(
     onOpenProfile: () -> Unit,
     onOpenLocalMusic: () -> Unit,
     onResetOnboarding: () -> Unit,
-    onSignOut: (() -> Unit)? = null
+    onSignOut: (() -> Unit)? = null,
+    hapticsEnabled: Boolean = true,
+    onToggleHaptics: (Boolean) -> Unit = {}
 ) {
     val strings = LocalStrings.current
 
@@ -1060,11 +1094,41 @@ fun SettingsScreen(
                             onClick = { onSelectTheme(AppThemeMode.LIGHT) },
                             modifier = Modifier.weight(1f).testTag("theme_light")
                         )
-                        SettingChoice(
-                            label = strings.themeSystem,
-                            selected = themeMode == AppThemeMode.SYSTEM,
-                            onClick = { onSelectTheme(AppThemeMode.SYSTEM) },
-                            modifier = Modifier.weight(1f).testTag("theme_system")
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 16.dp),
+                        color = MixtapeTokens.BgRaised
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.hapticsLabel,
+                                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MixtapeTokens.TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = strings.hapticsBody,
+                                style = MixtapeTypography.bodyMedium,
+                                color = MixtapeTokens.TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = hapticsEnabled,
+                            onCheckedChange = onToggleHaptics,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = MixtapeTokens.AccentPrimary,
+                                uncheckedThumbColor = MixtapeTokens.TextSecondary,
+                                uncheckedTrackColor = MixtapeTokens.BgRaised
+                            ),
+                            modifier = Modifier.testTag("haptics_toggle")
                         )
                     }
                 }

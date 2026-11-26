@@ -7,11 +7,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,11 +24,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -40,6 +47,7 @@ import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,17 +68,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -80,7 +98,9 @@ import com.onsu.data.models.Playlist
 import com.onsu.data.models.TasteLevel
 import com.onsu.data.models.Track
 import com.onsu.data.models.TrackSource
+import com.onsu.game.chart.Difficulty
 import com.onsu.i18n.LocalStrings
+import com.onsu.i18n.difficultyLabel
 import com.onsu.i18n.tasteLabel
 import com.onsu.ui.DownloadUiState
 import com.onsu.ui.theme.MixtapeTokens
@@ -578,7 +598,9 @@ fun NowPlayingSheet(
     onAddToPlaylist: (String) -> Unit,
     onCreatePlaylistAndAdd: ((String) -> Unit)? = null,
     isDownloading: Boolean = false,
-    downloadProgress: Float = 0f
+    downloadProgress: Float = 0f,
+    /** Jumps into Auditsu! with this exact track. Null hides the shortcut. */
+    onPlayGame: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -605,6 +627,10 @@ fun NowPlayingSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxWidth()
+                // The sheet is taller than a short phone. Without this the Column is
+                // measured against the remaining sheet height and the last child (the
+                // Play Auditsu! button) gets squeezed to a sliver with clipped text.
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = MixtapeTokens.Space6)
                 .padding(bottom = 32.dp)
         ) {
@@ -635,7 +661,7 @@ fun NowPlayingSheet(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(240.dp)
+                    .size(216.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(MixtapeTokens.BgSurface)
                     .border(1.dp, MixtapeTokens.BgRaised, RoundedCornerShape(24.dp))
@@ -672,7 +698,7 @@ fun NowPlayingSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             Text(
                 text = track.title,
@@ -803,6 +829,35 @@ fun NowPlayingSheet(
                         contentDescription = strings.addToPlaylistAction,
                         tint = MixtapeTokens.TextSecondary,
                         modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            // "This one's nice — let me play Auditsu! with it." Straight into the
+            // rhythm game with the song already selected, on the difficulty step.
+            if (onPlayGame != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = onPlayGame,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MixtapeTokens.AccentPrimary,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("now_playing_play_game")
+                ) {
+                    Icon(
+                        Icons.Default.SportsEsports,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        strings.gamePlayFromPlayer,
+                        style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold)
                     )
                 }
             }
@@ -1075,4 +1130,379 @@ fun formatTime(ms: Long): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return "%02d:%02d".format(minutes, seconds)
+}
+
+/*
+ * ---------------------------------------------------------------------------
+ * Audition-mode rhythm game components
+ * ---------------------------------------------------------------------------
+ * Judged inputs must NOT use `clickable`: its callback fires on pointer UP, which
+ * can be tens of milliseconds after the touch and would wreck a ±20 ms Perfect
+ * window. [gameTap] reads `System.nanoTime()` inside the DOWN event instead.
+ *
+ * `pointerInput(Unit)` keeps ONE gesture-detector coroutine alive across
+ * recompositions. A plain lambda capture would therefore freeze `enabled` and
+ * `onDown` at their FIRST composition values: the pad starts disabled (the state
+ * machine is still IDLE on the first frame), so every later tap would be silently
+ * dropped even after the phase turns to ARROWS. `rememberUpdatedState` lets the
+ * long-lived coroutine read the CURRENT values instead (see GameInputTapTest).
+ */
+@Composable
+private fun Modifier.gameTap(enabled: Boolean, onDown: (Long) -> Unit): Modifier {
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnDown by rememberUpdatedState(onDown)
+    return this.pointerInput(Unit) {
+        detectTapGestures(
+            onPress = { if (currentEnabled) currentOnDown(System.nanoTime()) }
+        )
+    }
+}
+
+/** Direction codes clockwise from Up: 0=Up, 1=UpRight, ... 7=UpLeft. -1 = centre. */
+private val GAME_PAD_GRID = arrayOf(
+    intArrayOf(7, 0, 1),
+    intArrayOf(6, -1, 2),
+    intArrayOf(5, 4, 3)
+)
+
+@Composable
+fun DifficultySegmented(
+    /** Null means "nothing chosen yet": all four segments render unselected. */
+    current: Difficulty?,
+    onSelect: (Difficulty) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalStrings.current
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .background(MixtapeTokens.BgSurface, RoundedCornerShape(24.dp))
+            .border(1.dp, MixtapeTokens.BgRaised, RoundedCornerShape(24.dp))
+            .padding(4.dp)
+            .testTag("game_difficulty_segmented")
+    ) {
+        Difficulty.entries.forEach { difficulty ->
+            val isSelected = difficulty == current
+            val bgCol by animateColorAsState(
+                targetValue = if (isSelected) MixtapeTokens.AccentPrimary else Color.Transparent,
+                label = "game_seg_bg"
+            )
+            val textCol by animateColorAsState(
+                targetValue = if (isSelected) Color.White else MixtapeTokens.TextSecondary,
+                label = "game_seg_txt"
+            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(bgCol)
+                    // `selectable` (not just clickable) exposes the Selected state to
+                    // accessibility and to tests, which is how "none chosen yet" is
+                    // verifiable.
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(difficulty) }
+                    )
+                    .testTag("game_difficulty_${difficulty.name}")
+            ) {
+                Text(
+                    text = strings.difficultyLabel(difficulty),
+                    style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = textCol,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 3x3 pad. 4-direction difficulties show a cross (cardinals); asian enables the
+ * four diagonal corners as well. The centre cell shows the live combo.
+ */
+@Composable
+fun DirectionPad(
+    directions: Int,
+    enabled: Boolean,
+    combo: Int,
+    onDirection: (Int, Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        val cell = minOf(maxWidth / 3f - MixtapeTokens.Space1, 88.dp)
+            .coerceAtLeast(MixtapeTokens.MinTouchTarget)
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(MixtapeTokens.Space1)
+        ) {
+            GAME_PAD_GRID.forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(MixtapeTokens.Space1)) {
+                    row.forEach { code ->
+                        when {
+                            code < 0 -> PadCentre(cell = cell, combo = combo)
+                            directions == 4 && code % 2 == 1 -> Spacer(modifier = Modifier.size(cell))
+                            else -> PadButton(
+                                code = code,
+                                cell = cell,
+                                enabled = enabled,
+                                onDirection = onDirection
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PadButton(
+    code: Int,
+    cell: Dp,
+    enabled: Boolean,
+    onDirection: (Int, Long) -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(cell)
+            .sizeIn(
+                minWidth = MixtapeTokens.MinTouchTarget,
+                minHeight = MixtapeTokens.MinTouchTarget
+            )
+            .clip(shape)
+            .background(
+                if (enabled) MixtapeTokens.BgRaised else MixtapeTokens.BgSurface,
+                shape
+            )
+            .border(
+                1.dp,
+                if (enabled) MixtapeTokens.AccentPrimary else MixtapeTokens.BgRaised,
+                shape
+            )
+            .gameTap(enabled = enabled) { tapNs -> onDirection(code, tapNs) }
+            .testTag("game_pad_$code")
+    ) {
+        Text(
+            text = "↑",
+            modifier = Modifier.rotate(code * 45f),
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            color = if (enabled) MixtapeTokens.TextPrimary else MixtapeTokens.TextDisabled
+        )
+    }
+}
+
+@Composable
+private fun PadCentre(cell: Dp, combo: Int) {
+    val strings = LocalStrings.current
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(cell)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = combo.toString(),
+                style = MixtapeTypography.titleLarge,
+                color = MixtapeTokens.AccentPrimary
+            )
+            Text(
+                text = strings.gameCombo,
+                style = MixtapeTypography.labelSmall,
+                color = MixtapeTokens.TextSecondary
+            )
+        }
+    }
+}
+
+/**
+ * Sweeping metronome. The bright band is the COOL window, the inner band the
+ * PERFECT window; the red line is the beat target. `progress` is the ball position
+ * within the current phrase slot (0..1), never media position.
+ */
+@Composable
+fun BeatBar(
+    progress: Float,
+    targetRatio: Float,
+    coolRatio: Float,
+    perfectRatio: Float,
+    modifier: Modifier = Modifier
+) {
+    // Token getters are @Composable, but Canvas' DrawScope lambda is not — capture
+    // the resolved colours here.
+    val accent = MixtapeTokens.AccentPrimary
+    val danger = MixtapeTokens.StateDanger
+    val disabled = MixtapeTokens.TextDisabled
+    val surface = MixtapeTokens.BgSurface
+    val shape = RoundedCornerShape(12.dp)
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(shape)
+            .background(surface, shape)
+            .testTag("game_beat_bar")
+    ) {
+        val w = size.width
+        val h = size.height
+
+        val coolLeft = (targetRatio - coolRatio).coerceIn(0f, 1f) * w
+        val coolRight = (targetRatio + coolRatio).coerceIn(0f, 1f) * w
+        drawRect(
+            color = accent.copy(alpha = 0.20f),
+            topLeft = Offset(coolLeft, 0f),
+            size = Size((coolRight - coolLeft).coerceAtLeast(0f), h)
+        )
+
+        val perfectLeft = (targetRatio - perfectRatio).coerceIn(0f, 1f) * w
+        val perfectRight = (targetRatio + perfectRatio).coerceIn(0f, 1f) * w
+        drawRect(
+            color = accent.copy(alpha = 0.40f),
+            topLeft = Offset(perfectLeft, 0f),
+            size = Size((perfectRight - perfectLeft).coerceAtLeast(0f), h)
+        )
+
+        drawLine(
+            color = disabled.copy(alpha = 0.45f),
+            start = Offset(0f, h / 2f),
+            end = Offset(w, h / 2f),
+            strokeWidth = 3f
+        )
+
+        val targetX = (targetRatio * w).coerceIn(0f, w)
+        drawLine(
+            color = danger,
+            start = Offset(targetX, 0f),
+            end = Offset(targetX, h),
+            strokeWidth = 4f
+        )
+
+        val ballX = (progress * w).coerceIn(0f, w)
+        drawCircle(color = accent, radius = h * 0.22f, center = Offset(ballX, h / 2f))
+        drawCircle(
+            color = Color.White.copy(alpha = 0.9f),
+            radius = h * 0.09f,
+            center = Offset(ballX, h / 2f)
+        )
+    }
+}
+
+@Composable
+fun BeatButton(
+    label: String,
+    enabled: Boolean,
+    onBeat: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(96.dp)
+            .sizeIn(minHeight = MixtapeTokens.MinTouchTarget)
+            .clip(shape)
+            .background(
+                if (enabled) MixtapeTokens.AccentPrimary else MixtapeTokens.BgRaised,
+                shape
+            )
+            .border(
+                2.dp,
+                if (enabled) MixtapeTokens.AccentPrimary else MixtapeTokens.BgSurface,
+                shape
+            )
+            .gameTap(enabled = enabled) { tapNs -> onBeat(tapNs) }
+            .testTag("game_beat_button")
+    ) {
+        Text(
+            text = label,
+            style = MixtapeTypography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = if (enabled) Color.White else MixtapeTokens.TextDisabled
+        )
+    }
+}
+
+/**
+ * "Keep scrolling at the bottom" = reload.
+ *
+ * Pull-to-refresh only covers the top of a list. This is the mirror gesture: once
+ * the list cannot scroll any further, an extra upward drag accumulates and fires
+ * [onRefresh] past [threshold]. Attach it to the scrollable content with
+ * `Modifier.nestedScroll(rememberBottomOverscrollRefresh(...))`.
+ *
+ * Only real user drags count — fling (side-effect) scrolling is ignored, otherwise
+ * simply throwing the list to its end would reload it.
+ */
+@Composable
+fun rememberBottomOverscrollRefresh(
+    enabled: Boolean,
+    onRefresh: () -> Unit,
+    threshold: Dp = 96.dp
+): NestedScrollConnection {
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnRefresh by rememberUpdatedState(onRefresh)
+    val thresholdPx = with(LocalDensity.current) { threshold.toPx() }
+
+    // Not snapshot state on purpose: it is pure gesture bookkeeping and must not
+    // trigger a recomposition while the finger is moving.
+    val accumulator = remember(thresholdPx) { OverscrollAccumulator(thresholdPx) }
+
+    return remember(thresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!currentEnabled) {
+                    accumulator.reset()
+                    return Offset.Zero
+                }
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (accumulator.onDrag(available.y)) currentOnRefresh()
+                return Offset.Zero
+            }
+        }
+    }
+}
+
+/**
+ * Pure trigger rule behind [rememberBottomOverscrollRefresh], kept free of Compose
+ * types so it can be unit-tested without simulating a gesture.
+ *
+ * A drag of `dy < 0` means the finger moved up with nothing left to scroll: that
+ * distance accumulates. Crossing the threshold fires once and resets, so holding
+ * the overscroll cannot machine-gun refreshes.
+ */
+class OverscrollAccumulator(private val thresholdPx: Float) {
+
+    var value: Float = 0f
+        private set
+
+    /** @return true exactly when this drag crossed the threshold. */
+    fun onDrag(dy: Float): Boolean {
+        if (dy < 0f) {
+            value += -dy
+            if (value >= thresholdPx) {
+                value = 0f
+                return true
+            }
+        } else if (dy > 0f) {
+            value = 0f
+        }
+        return false
+    }
+
+    fun reset() {
+        value = 0f
+    }
 }

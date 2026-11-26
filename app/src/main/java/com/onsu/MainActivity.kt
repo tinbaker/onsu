@@ -35,8 +35,10 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -67,6 +69,7 @@ import com.onsu.data.auth.AuthConfig
 import com.onsu.data.auth.GoogleAuthManager
 import com.onsu.data.auth.OtpServiceSetup
 import com.onsu.data.auth.OtpServices
+import com.onsu.data.local.entities.GameScoreEntity
 import com.onsu.data.models.Playlist
 import com.onsu.data.models.TasteLevel
 import com.onsu.data.models.Track
@@ -75,6 +78,16 @@ import com.onsu.data.models.UserProfile
 import com.onsu.data.network.NetworkMonitor
 import com.onsu.data.repository.MusicRepository
 import com.onsu.data.scanner.LocalMusicScanner
+import com.onsu.game.GameSongPool
+import com.onsu.game.chart.ChartGenerator
+import com.onsu.game.chart.ChartRepository
+import com.onsu.game.chart.Difficulty
+import com.onsu.game.chart.GameChart
+import com.onsu.game.engine.ScoreSummary
+import com.onsu.game.ui.screens.GamePlayScreen
+import com.onsu.game.ui.screens.GameQuitDialog
+import com.onsu.game.ui.screens.GameResultsScreen
+import com.onsu.game.ui.screens.GameSetupScreen
 import com.onsu.i18n.AppLanguage
 import com.onsu.i18n.AppLocale
 import com.onsu.i18n.LocalStrings
@@ -118,7 +131,11 @@ enum class AppScreen {
     LOCAL_MUSIC,
     SETTINGS,
     PROFILE,
-    AUTH
+    AUTH,
+    GAME_SETUP,
+    GAME_LOADING,
+    GAME_PLAY,
+    GAME_RESULTS
 }
 
 class MainActivity : ComponentActivity() {
@@ -133,6 +150,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var preferences: AppPreferences
     private var themeMode by mutableStateOf(AppThemeMode.DARK)
     private var language by mutableStateOf(AppLanguage.ENGLISH)
+    private var hapticsEnabled by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -140,6 +158,7 @@ class MainActivity : ComponentActivity() {
         preferences = AppPreferences(this)
         themeMode = preferences.themeMode
         language = preferences.language
+        hapticsEnabled = preferences.hapticsEnabled
         AppLocale.language = language
 
         enableEdgeToEdge()
@@ -150,6 +169,7 @@ class MainActivity : ComponentActivity() {
                         appScope = appScope,
                         themeMode = themeMode,
                         language = language,
+                        hapticsEnabled = hapticsEnabled,
                         onThemeChange = { selected ->
                             themeMode = selected
                             preferences.themeMode = selected
@@ -158,6 +178,10 @@ class MainActivity : ComponentActivity() {
                             language = selected
                             preferences.language = selected
                             AppLocale.language = selected
+                        },
+                        onHapticsChange = { enabled ->
+                            hapticsEnabled = enabled
+                            preferences.hapticsEnabled = enabled
                         }
                     )
                 }
@@ -176,8 +200,10 @@ fun MainAppHost(
     appScope: CoroutineScope,
     themeMode: AppThemeMode,
     language: AppLanguage,
+    hapticsEnabled: Boolean = true,
     onThemeChange: (AppThemeMode) -> Unit,
-    onLanguageChange: (AppLanguage) -> Unit
+    onLanguageChange: (AppLanguage) -> Unit,
+    onHapticsChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -248,8 +274,123 @@ fun MainAppHost(
         (localMusicList + recommendationPool).distinctBy { it.id }
     }
 
+    // The game picker must also offer the ONLINE songs shown in Discover, even when
+    // the async catalog fetch returned nothing (offline at startup, restored queue).
+    // Putting activeQueue first guarantees the exact tracks visible on that tab are
+    // selectable. See GameSongPool for the de-dupe / playability rules.
+    //
+    // `gameTrack` is declared up here because the pool below has to contain it.
+    var gameTrack by remember { mutableStateOf<Track?>(null) }
+
+    // Bumped after every successful reload so the picker visibly reshuffles.
+    var gamePoolSeed by remember { mutableStateOf(0) }
+
+    val gameSongPool = remember(
+        activeQueue, recommendationPool, downloadedTracks, likedTracks, localMusicList,
+        gamePoolSeed, gameTrack?.id
+    ) {
+        val pool = GameSongPool.build(
+            discoverQueue = activeQueue,
+            onlineCatalog = recommendationPool,
+            downloaded = downloadedTracks,
+            liked = likedTracks,
+            local = localMusicList,
+            shuffleSeed = gamePoolSeed
+        )
+        // A song started from a playlist or the library is NOT in the Discover queue,
+        // so it would be missing from the picker — the difficulty step would then show
+        // a blank song and keep Start disabled. Prepend it so it is always playable.
+        GameSongPool.ensureSelectable(pool, gameTrack)
+    }
+
     var trackForPlaylistDialog by remember { mutableStateOf<Track?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
+
+    // Audition-mode state. Kept here (rather than in a ViewModel) to match the rest of
+    // the app: no NavHost / ViewModel / DI, all screen state lives in MainAppHost.
+    val chartRepository = remember { ChartRepository(context.applicationContext) }
+    var gameDifficulty by remember { mutableStateOf(Difficulty.NORMAL) }
+    var gameChart by remember { mutableStateOf<GameChart?>(null) }
+    var gameResult by remember { mutableStateOf<ScoreSummary?>(null) }
+    var showGameQuitDialog by remember { mutableStateOf(false) }
+    // True only when the run was started from the Now Playing shortcut, so the
+    // setup screen opens on the difficulty step instead of the song list.
+    var gameStartAtDifficulty by remember { mutableStateOf(false) }
+    // Pull-to-refresh inside the game song picker (mirrors Discover).
+    var isRefreshingGameSongs by remember { mutableStateOf(false) }
+    val playbackEnded by playerConnection.playbackEnded.collectAsState()
+
+    // Top 10 for the currently chosen song + difficulty, restricted to the current
+    // chart version. An empty songId simply yields no rows before the first pick.
+    val gameScoresFlow = remember(gameTrack?.id, gameDifficulty) {
+        chartRepository.topScores(
+            songId = gameTrack?.id.orEmpty(),
+            difficulty = gameDifficulty
+        )
+    }
+    val gameTopScores by gameScoresFlow.collectAsState(initial = emptyList())
+
+    fun startGame(track: Track) {
+        // A dedicated loading screen avoids the replay race: clearing gameResult while
+        // still on GAME_RESULTS would otherwise hit that branch's null fallback and
+        // bounce to GAME_SETUP before the Room read finished.
+        if (currentScreen == AppScreen.GAME_LOADING) return
+        gameTrack = track
+        gameResult = null
+        gameChart = null
+        showGameQuitDialog = false
+        // The shortcut only needs to survive until the run starts; "Choose another
+        // song" after the results must land on the song list, not the difficulty step.
+        gameStartAtDifficulty = false
+        currentScreen = AppScreen.GAME_LOADING
+        scope.launch {
+            // Generated once and persisted: every replay of this (song, difficulty)
+            // reads the exact same chart back from Room.
+            val chart = chartRepository.getOrCreate(track.id, track.durationMs, gameDifficulty)
+            // The user may have pressed Back while Room was reading. Never yank them
+            // back into a run they just cancelled.
+            if (currentScreen != AppScreen.GAME_LOADING) return@launch
+            gameChart = chart
+            // playTracks() replaces the queue first, so the recommendation bridge
+            // cannot overwrite the chosen song mid-run.
+            playerConnection.playTracks(listOf(track), 0)
+            currentScreen = AppScreen.GAME_PLAY
+        }
+    }
+
+    fun finishGame(summary: ScoreSummary) {
+        gameResult = summary
+        val track = gameTrack ?: return
+        val playerName = currentUser
+            ?.takeIf { it.isLoggedIn }
+            ?.displayName
+            ?.takeIf { it.isNotBlank() }
+            ?: strings.guestName
+        // Snapshot the name into the score row: `users` holds only one row and is
+        // overwritten on sign-in/out, so joining would retroactively rename history.
+        appScope.launch {
+            chartRepository.saveScore(
+                GameScoreEntity(
+                    songId = track.id,
+                    difficulty = gameDifficulty.name,
+                    chartVersion = ChartGenerator.CHART_VERSION,
+                    score = summary.score,
+                    accuracy = summary.accuracy,
+                    maxCombo = summary.maxCombo,
+                    playerName = playerName
+                )
+            )
+        }
+        playerConnection.pause()
+        currentScreen = AppScreen.GAME_RESULTS
+    }
+
+    fun quitGame() {
+        showGameQuitDialog = false
+        playerConnection.pause()
+        gameChart = null
+        currentScreen = AppScreen.GAME_SETUP
+    }
 
     LaunchedEffect(likedIds) {
         queueManager.syncLikedTracks(likedIds)
@@ -479,6 +620,46 @@ fun MainAppHost(
         }
     }
 
+    /**
+     * Pull-to-refresh inside the game song picker. Same gesture as Discover, but
+     * deliberately narrower: it only refetches the online catalog and republishes it
+     * as the candidate pool. It never calls `refreshRecommendations()`, so the queue
+     * the user is currently listening to is not reshuffled underneath them.
+     */
+    fun refreshGameSongs() {
+        if (isRefreshingGameSongs) return
+        if (!NetworkMonitor.isOnline(context)) {
+            isOffline = true
+            return
+        }
+        isRefreshingGameSongs = true
+        scope.launch {
+            try {
+                // Same minimum spinner time as Discover, so the gesture reads as work.
+                kotlinx.coroutines.delay(350)
+                val pool = repository.loadRecommendationPool(forceRefresh = true)
+                if (pool.isEmpty()) {
+                    isOffline = true
+                    return@launch
+                }
+                isOffline = false
+                recommendationPool = pool
+                queueManager.updateCandidatePool(pool)
+                // The remote "trending" chart can legitimately return the same
+                // tracks twice, and the Discover queue at the head of the pool never
+                // changes. Bumping the seed reshuffles the online half so the list
+                // visibly differs after every pull.
+                gamePoolSeed++
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e("OnsuGameCatalog", "Cannot refresh online songs for the game", error)
+            } finally {
+                isRefreshingGameSongs = false
+            }
+        }
+    }
+
     // Có mạng trở lại thì tự nạp gợi ý, để người dùng không phải kéo làm mới lần nữa.
     DisposableEffect(Unit) {
         val callback = NetworkMonitor.observe(
@@ -500,6 +681,28 @@ fun MainAppHost(
 
     LaunchedEffect(currentScreen) {
         if (currentScreen == AppScreen.LOCAL_MUSIC) refreshLocalAudio()
+    }
+
+    // Opening the game picker is an explicit request for playable songs. If startup
+    // was offline (or the remote catalog failed) the catalog may still be empty even
+    // though the network is back, which used to leave only device audio in the list.
+    // Retry once here; the Discover queue is always merged in by GameSongPool.
+    LaunchedEffect(currentScreen, isOffline) {
+        if (currentScreen != AppScreen.GAME_SETUP || isOffline) return@LaunchedEffect
+        if (GameSongPool.hasOnline(gameSongPool)) return@LaunchedEffect
+        if (!NetworkMonitor.isOnline(context)) return@LaunchedEffect
+        val pool = try {
+            repository.loadRecommendationPool(forceRefresh = true)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.e("OnsuGameCatalog", "Cannot load online songs for the game", error)
+            emptyList()
+        }
+        if (pool.isNotEmpty()) {
+            recommendationPool = pool
+            queueManager.updateCandidatePool(pool)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -676,6 +879,10 @@ fun MainAppHost(
             AppScreen.PLAYLIST_DETAIL -> currentScreen = AppScreen.LIBRARY
             AppScreen.LOCAL_MUSIC -> currentScreen = AppScreen.SETTINGS
             AppScreen.PROFILE -> currentScreen = AppScreen.SETTINGS
+            AppScreen.GAME_SETUP -> currentScreen = AppScreen.MAIN
+            AppScreen.GAME_LOADING -> currentScreen = AppScreen.GAME_SETUP
+            AppScreen.GAME_RESULTS -> currentScreen = AppScreen.GAME_SETUP
+            AppScreen.GAME_PLAY -> showGameQuitDialog = true
             else -> currentScreen = AppScreen.MAIN
         }
     }
@@ -684,7 +891,13 @@ fun MainAppHost(
         containerColor = MixtapeTokens.BgBase,
         contentWindowInsets = WindowInsets.statusBars,
         bottomBar = {
-            if (currentScreen != AppScreen.ONBOARDING_SEEDS && currentScreen != AppScreen.ONBOARDING_FOLDER && currentScreen != AppScreen.AUTH) {
+            if (currentScreen != AppScreen.ONBOARDING_SEEDS &&
+                currentScreen != AppScreen.ONBOARDING_FOLDER &&
+                currentScreen != AppScreen.AUTH &&
+                currentScreen != AppScreen.GAME_LOADING &&
+                currentScreen != AppScreen.GAME_PLAY &&
+                currentScreen != AppScreen.GAME_RESULTS
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().background(MixtapeTokens.BgSurface)) {
                     val curTrack = queueManager.currentTrack?.let { it.copy(isLiked = likedIds.contains(it.id)) }
                     if (curTrack != null) {
@@ -752,6 +965,26 @@ fun MainAppHost(
                             onClick = { currentScreen = AppScreen.SETTINGS },
                             icon = { Icon(Icons.Default.Settings, contentDescription = strings.navSettings) },
                             label = { Text(strings.navSettings, style = MixtapeTypography.labelSmall) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MixtapeTokens.AccentPrimary,
+                                selectedTextColor = MixtapeTokens.AccentPrimary,
+                                unselectedIconColor = MixtapeTokens.TextSecondary,
+                                unselectedTextColor = MixtapeTokens.TextSecondary,
+                                indicatorColor = MixtapeTokens.BgRaised
+                            )
+                        )
+                        NavigationBarItem(
+                            selected = currentScreen == AppScreen.GAME_SETUP ||
+                                currentScreen == AppScreen.GAME_LOADING ||
+                                currentScreen == AppScreen.GAME_PLAY ||
+                                currentScreen == AppScreen.GAME_RESULTS,
+                            onClick = {
+                                // Tapping the tab always restarts at the song list.
+                                gameStartAtDifficulty = false
+                                currentScreen = AppScreen.GAME_SETUP
+                            },
+                            icon = { Icon(Icons.Default.SportsEsports, contentDescription = strings.navGame) },
+                            label = { Text(strings.navGame, style = MixtapeTypography.labelSmall) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MixtapeTokens.AccentPrimary,
                                 selectedTextColor = MixtapeTokens.AccentPrimary,
@@ -939,6 +1172,8 @@ fun MainAppHost(
                     language = language,
                     onSelectTheme = onThemeChange,
                     onSelectLanguage = onLanguageChange,
+                    hapticsEnabled = hapticsEnabled,
+                    onToggleHaptics = onHapticsChange,
                     onOpenProfile = { currentScreen = AppScreen.PROFILE },
                     onOpenLocalMusic = { currentScreen = AppScreen.LOCAL_MUSIC },
                     onResetOnboarding = { currentScreen = AppScreen.ONBOARDING_SEEDS },
@@ -997,10 +1232,82 @@ fun MainAppHost(
                     },
                     onBack = { currentScreen = AppScreen.SETTINGS }
                 )
+
+                AppScreen.GAME_SETUP -> GameSetupScreen(
+                    songs = gameSongPool,
+                    selectedSongId = gameTrack?.id,
+                    difficulty = gameDifficulty,
+                    topScores = gameTopScores,
+                    startAtDifficulty = gameStartAtDifficulty,
+                    isRefreshingSongs = isRefreshingGameSongs,
+                    onRefreshSongs = { refreshGameSongs() },
+                    onSelectSong = { gameTrack = it },
+                    onSelectDifficulty = { gameDifficulty = it },
+                    onStart = { gameTrack?.let { startGame(it) } }
+                )
+
+                AppScreen.GAME_LOADING -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = MixtapeTokens.AccentPrimary)
+                        Spacer(modifier = Modifier.height(MixtapeTokens.Space3))
+                        Text(
+                            strings.gameLoading,
+                            style = MixtapeTypography.bodyMedium,
+                            color = MixtapeTokens.TextSecondary
+                        )
+                    }
+                }
+
+                AppScreen.GAME_PLAY -> {
+                    val chart = gameChart
+                    val track = gameTrack
+                    if (chart != null && track != null) {
+                        GamePlayScreen(
+                            songTitle = track.title,
+                            difficulty = gameDifficulty,
+                            chart = chart,
+                            songEnded = playbackEnded,
+                            onFinish = { finishGame(it) },
+                            onPauseAudio = { playerConnection.pause() },
+                            onResumeAudio = { playerConnection.play() },
+                            onQuitRequest = { showGameQuitDialog = true },
+                            hapticsEnabled = hapticsEnabled
+                        )
+                    } else {
+                        // Process death / rotation lost the in-memory chart: fall back
+                        // to setup rather than showing an empty play screen.
+                        LaunchedEffect(Unit) { currentScreen = AppScreen.GAME_SETUP }
+                    }
+                }
+
+                AppScreen.GAME_RESULTS -> {
+                    val result = gameResult
+                    val track = gameTrack
+                    if (result != null && track != null) {
+                        GameResultsScreen(
+                            songTitle = track.title,
+                            difficulty = gameDifficulty,
+                            summary = result,
+                            topScores = gameTopScores,
+                            onReplay = { startGame(track) },
+                            onBack = { currentScreen = AppScreen.GAME_SETUP }
+                        )
+                    } else {
+                        LaunchedEffect(Unit) { currentScreen = AppScreen.GAME_SETUP }
+                    }
+                }
             }
 
             // Now Playing Sheet
-            if (isNowPlayingOpen && queueManager.currentTrack != null) {
+            if (isNowPlayingOpen &&
+                currentScreen != AppScreen.GAME_LOADING &&
+                currentScreen != AppScreen.GAME_PLAY &&
+                currentScreen != AppScreen.GAME_RESULTS &&
+                queueManager.currentTrack != null
+            ) {
                 val curTrack = queueManager.currentTrack!!.let {
                     it.copy(
                         isLiked = likedIds.contains(it.id),
@@ -1022,6 +1329,13 @@ fun MainAppHost(
                     onToggleDownload = { toggleDownload(curTrack) },
                     isDownloading = downloadState.isDownloading(curTrack.id),
                     downloadProgress = downloadState.progressOf(curTrack.id) ?: 0f,
+                    onPlayGame = {
+                        // "This song is nice — let me play Auditsu! with it."
+                        gameTrack = curTrack
+                        gameStartAtDifficulty = true
+                        isNowPlayingOpen = false
+                        currentScreen = AppScreen.GAME_SETUP
+                    },
                     onAddToPlaylist = { plId ->
                         scope.launch {
                             val pl = playlists.find { it.id == plId }
@@ -1090,6 +1404,14 @@ fun MainAppHost(
                         }
                     }
                 }
+            }
+
+            // Quit-confirm for an in-progress run (back button or the play screen).
+            if (showGameQuitDialog) {
+                GameQuitDialog(
+                    onConfirm = { quitGame() },
+                    onDismiss = { showGameQuitDialog = false }
+                )
             }
         }
     }

@@ -48,6 +48,16 @@ class PlayerConnection(
     private val _playbackError = MutableStateFlow<String?>(null)
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
 
+    /**
+     * Media3 `STATE_ENDED` for the current media item list.
+     *
+     * The rhythm game uses this to finish a run early instead of guessing from the
+     * 250 ms position ticker (which would be both late and ambiguous after a pause).
+     * It is reset whenever a new queue is installed or playback starts again.
+     */
+    private val _playbackEnded = MutableStateFlow(false)
+    val playbackEnded: StateFlow<Boolean> = _playbackEnded.asStateFlow()
+
     private var positionTickerJob: Job? = null
     private var queueObserverJob: Job? = null
 
@@ -65,6 +75,7 @@ class PlayerConnection(
             val player = controller ?: return
             _durationMs.value = player.duration.coerceAtLeast(0L)
             _currentPositionMs.value = player.currentPosition.coerceAtLeast(0L)
+            _playbackEnded.value = playbackState == Player.STATE_ENDED
 
             if (playbackState == Player.STATE_ENDED) {
                 // Hết danh sách: ghi nhận đã nghe hết. Không tự nhảy bài ở đây —
@@ -106,6 +117,7 @@ class PlayerConnection(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val player = controller ?: return
             _playbackError.value = null
+            _playbackEnded.value = false
             _currentPositionMs.value = 0L
             _durationMs.value = player.duration.coerceAtLeast(0L)
 
@@ -244,6 +256,7 @@ class PlayerConnection(
         if (tracks.isEmpty()) return
 
         _playbackError.value = null
+        _playbackEnded.value = false
         // Danh sách rỗng là trạng thái có thật khi đang offline (không có gợi ý nào);
         // setMediaItems với chỉ số âm sẽ ném lỗi nên phải chặn trước.
         if (tracks.isEmpty()) {
@@ -291,6 +304,7 @@ class PlayerConnection(
     fun play() {
         val player = controller ?: return
         _playbackError.value = null
+        _playbackEnded.value = false
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
     }
@@ -308,6 +322,7 @@ class PlayerConnection(
         player.stop()
         player.clearMediaItems()
         _isPlaying.value = false
+        _playbackEnded.value = false
         _currentPositionMs.value = 0L
         _durationMs.value = 0L
     }

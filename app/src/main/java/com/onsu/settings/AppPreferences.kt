@@ -1,6 +1,7 @@
 package com.onsu.settings
 
 import android.content.Context
+import android.content.res.Configuration
 import com.onsu.i18n.AppLanguage
 import com.onsu.ui.theme.AppThemeMode
 
@@ -12,8 +13,9 @@ import com.onsu.ui.theme.AppThemeMode
  */
 class AppPreferences(context: Context) {
 
-    private val prefs = context.applicationContext
-        .getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+
+    private val prefs = appContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 
     var language: AppLanguage
         get() = prefs.getString(KEY_LANGUAGE, null)
@@ -23,17 +25,46 @@ class AppPreferences(context: Context) {
             prefs.edit().putString(KEY_LANGUAGE, value.name).apply()
         }
 
+    /**
+     * Chỉ còn hai lựa chọn tối/sáng. Bản cũ lưu "SYSTEM" — lần đọc đầu tiên sẽ
+     * chốt luôn theo giao diện hệ thống đang bật, để người dùng không thấy app
+     * đổi màu đột ngột sau khi cập nhật.
+     */
     var themeMode: AppThemeMode
-        get() = prefs.getString(KEY_THEME, null)
-            ?.let { stored -> AppThemeMode.entries.firstOrNull { it.name == stored } }
-            ?: AppThemeMode.DARK
+        get() {
+            val stored = prefs.getString(KEY_THEME, null)
+            AppThemeMode.entries.firstOrNull { it.name == stored }?.let { return it }
+
+            val migrated = if (stored == LEGACY_THEME_SYSTEM) {
+                val nightMask = appContext.resources.configuration.uiMode and
+                    Configuration.UI_MODE_NIGHT_MASK
+                if (nightMask == Configuration.UI_MODE_NIGHT_YES) {
+                    AppThemeMode.DARK
+                } else {
+                    AppThemeMode.LIGHT
+                }
+            } else {
+                AppThemeMode.DARK
+            }
+            prefs.edit().putString(KEY_THEME, migrated.name).apply()
+            return migrated
+        }
         set(value) {
             prefs.edit().putString(KEY_THEME, value.name).apply()
+        }
+
+    /** Haptic feedback on BEAT presses in Auditsu!. On by default. */
+    var hapticsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_HAPTICS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_HAPTICS, value).apply()
         }
 
     private companion object {
         const val FILE_NAME = "onsu_ui_settings"
         const val KEY_LANGUAGE = "language"
         const val KEY_THEME = "theme"
+        const val KEY_HAPTICS = "haptics"
+        const val LEGACY_THEME_SYSTEM = "SYSTEM"
     }
 }

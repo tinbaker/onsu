@@ -3,7 +3,6 @@ package com.onsu.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -26,11 +25,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-/** Lựa chọn giao diện trong Cài đặt. */
+/** Lựa chọn giao diện trong Cài đặt: chỉ có tối và sáng. */
 enum class AppThemeMode {
     DARK,
     LIGHT,
-    SYSTEM
 }
 
 /**
@@ -235,11 +233,9 @@ fun MixtapeTheme(
     themeMode: AppThemeMode = AppThemeMode.DARK,
     content: @Composable () -> Unit
 ) {
-    val systemDark = isSystemInDarkTheme()
     val isDark = when (themeMode) {
         AppThemeMode.DARK -> true
         AppThemeMode.LIGHT -> false
-        AppThemeMode.SYSTEM -> systemDark
     }
     val palette = if (isDark) DarkPalette else LightPalette
 

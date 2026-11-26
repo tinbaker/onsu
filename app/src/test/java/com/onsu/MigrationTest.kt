@@ -60,7 +60,12 @@ class MigrationTest {
         legacy.close()
 
         val room = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+                AppDatabase.MIGRATION_4_5
+            )
             .build()
 
         try {
@@ -83,7 +88,10 @@ class MigrationTest {
 
             // v2 → v3 chỉ thêm bảng tải nhạc; bản nâng cấp không được mang theo bản ghi nào.
             // v3 → v4 thêm cột `contentUri`/`displayName` cho tệp trong thư mục Music.
+            // v4 → v5 thêm bảng chart/điểm cho chế độ Audition (kiểm tra kỹ hơn ở
+            // GameMigrationTest). Không có bản ghi nào được tạo khi migrate.
             assertTrue(room.downloadDao().getAllDownloadsOnce().isEmpty())
+            assertEquals(0, room.gameScoreDao().countAll())
         } finally {
             room.close()
             context.deleteDatabase(dbName)

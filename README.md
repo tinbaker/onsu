@@ -15,22 +15,23 @@ local files into recommendations**.
 - Pull down at the top of the home screen to reload recommendations.
 - The queue starts with 20 tracks; scrolling to the end appends 10 more.
 - Likes, playlists, taste profile and playback session are isolated per account
-  (`ownerId`; guests use `"guest"`), stored in Room v4 with exported schemas and
+  (`ownerId`; guests use `"guest"`), stored in Room v5 with exported schemas and
   explicit migrations.
 - Google Sign-In through Credential Manager, with a Guest mode always available.
-- English UI by default, Vietnamese switchable in Settings; Dark / Light / System
+- English UI by default, Vietnamese switchable in Settings; Dark / Light
   theme persisted in `AppPreferences`.
 - Playback via Media3 / ExoPlayer behind a `MediaSessionService`.
-- 56 unit tests covering queue scoring, account isolation, DB migration and downloads.
+- **Auditsu!**, a rhythm mini-game: deterministic per-song charts, live score, SS–D grading, per-song leaderboards, synthesized hit sounds and optional beat vibration.
+- 201 unit tests covering queue scoring, account isolation, DB migration, downloads, chart generation and game scoring.
 
 ## Requirements
 
-| | |
-|---|---|
-| IDE | A recent Android Studio supporting AGP 9.1.1 / Gradle 9.3.1 |
-| JDK | 23 |
-| Android SDK | Platform 36.1 (`compileSdk 36.1`), Build Tools 36.1.0 |
-| App | `minSdk 24`, `targetSdk 36`, `applicationId com.onsu.music` |
+|             |                                                             |
+| ----------- | ----------------------------------------------------------- |
+| IDE         | A recent Android Studio supporting AGP 9.1.1 / Gradle 9.3.1 |
+| JDK         | 23                                                          |
+| Android SDK | Platform 36.1 (`compileSdk 36.1`), Build Tools 36.1.0       |
+| App         | `minSdk 24`, `targetSdk 36`, `applicationId com.onsu.music` |
 
 A device or emulator running Android 7.0+ is needed to run the app.
 
@@ -67,11 +68,11 @@ key with the public password `android`; never use it to sign a release build.
 The Secrets Gradle Plugin reads `.env` (falling back to `.env.example`) and exposes
 the values through `BuildConfig`.
 
-| Key | Purpose |
-|---|---|
-| `GOOGLE_WEB_CLIENT_ID` | OAuth "Web application" Client ID used by Credential Manager |
-| `AUTH_REQUIRE_OTP` | `false` by default (Google Sign-In only) |
-| `OTP_PROVIDER`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `OTP_FUNCTION_URL` | Only used when OTP is enabled |
+| Key                                                                     | Purpose                                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `GOOGLE_WEB_CLIENT_ID`                                                  | OAuth "Web application" Client ID used by Credential Manager |
+| `AUTH_REQUIRE_OTP`                                                      | `false` by default (Google Sign-In only)                     |
+| `OTP_PROVIDER`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `OTP_FUNCTION_URL` | Only used when OTP is enabled                                |
 
 The `release` build type additionally needs `KEYSTORE_PATH`, `STORE_PASSWORD` and
 `KEY_PASSWORD`; debug builds need none of them. `google-services.json` is likewise
@@ -90,14 +91,15 @@ them.
 
 ## Project layout
 
-| Path | Contents |
-|---|---|
-| `app/src/main/java/com/onsu/MainActivity.kt` | Single Activity + Compose navigation |
-| `data/` | Room entities/DAOs, repository, Audius API, MediaStore scanner, downloads, auth |
-| `scoring/` | Taste scoring and `QueueManager` (paging + refresh) |
-| `player/` | MediaSessionService, ExoPlayer bridge, queue reconciler |
-| `ui/`, `i18n/`, `settings/`, `ui/theme/` | Compose screens, strings, preferences, palette |
-| `firebase/functions/` | Optional Cloud Function for email OTP (unused by default) |
+| Path                                         | Contents                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------- |
+| `app/src/main/java/com/onsu/MainActivity.kt` | Single Activity + Compose navigation                                            |
+| `data/`                                      | Room entities/DAOs, repository, Audius API, MediaStore scanner, downloads, auth |
+| `scoring/`                                   | Taste scoring and `QueueManager` (paging + refresh)                             |
+| `player/`                                    | MediaSessionService, ExoPlayer bridge, queue reconciler                         |
+| `game/`                                      | Auditsu! engine (charts, timing, scoring), screens, audio synth, haptics        |
+| `ui/`, `i18n/`, `settings/`, `ui/theme/`     | Compose screens, strings, preferences, palette                                  |
+| `firebase/functions/`                        | Optional Cloud Function for email OTP (unused by default)                       |
 
 ## Data sources & credits
 

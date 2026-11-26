@@ -27,13 +27,27 @@ object RemoteMusicCatalog {
         .followSslRedirects(true)
         .build()
 
+    /**
+     * Audius returns the SAME "trending" page for the same time window, so every
+     * pull-to-refresh used to fetch an identical list — which is why the game picker
+     * looked frozen after reloading. Cycling the window makes each reload ask for a
+     * genuinely different chart (week -> month -> all time -> week ...).
+     */
+    private val TRENDING_WINDOWS = arrayOf("week", "month", "allTime")
+
+    private val trendingWindowIndex = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private fun nextTrendingWindow(): String =
+        TRENDING_WINDOWS[Math.floorMod(trendingWindowIndex.getAndIncrement(), TRENDING_WINDOWS.size)]
+
     suspend fun fetchAudiusCatalog(): List<Track> = withContext(Dispatchers.IO) {
         val tracks = mutableListOf<Track>()
+        val window = nextTrendingWindow()
 
         for (host in DISCOVERY_PROVIDERS) {
             try {
                 // Fetch top trending tracks with limit=100
-                val url = "$host/v1/tracks/trending?app_name=$APP_NAME&limit=100"
+                val url = "$host/v1/tracks/trending?app_name=$APP_NAME&limit=100&time=$window"
                 val request = Request.Builder()
                     .url(url)
                     .header("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:109.0)")
