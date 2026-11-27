@@ -3,7 +3,8 @@ package com.onsu.data.models
 enum class TrackSource(val label: String, val badge: String) {
     LOCAL("Trong máy", "📁 MÁY"),
     JAMENDO("Từ mạng — Jamendo", "🌐 JAMENDO"),
-    AUDIUS("Từ mạng — Audius", "🌐 AUDIUS")
+    AUDIUS("Từ mạng — Audius", "🌐 AUDIUS"),
+    YOUTUBE("Từ mạng — YouTube", "🌐 YT")
 }
 
 /**
@@ -33,7 +34,21 @@ data class Track(
     val fileSizeBytes: Long = 0L,
     val isLiked: Boolean = false,
     val isDownloaded: Boolean = false,
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    /**
+     * MIME của luồng audio ("audio/webm", "audio/mp4"...).
+     *
+     * Chỉ nguồn YouTube cần: URL trả về từ googlevideo là .webm (opus) hoặc .m4a,
+     * và Media3 đoán container từ MIME nhanh hơn đọc vài byte đầu.
+     */
+    val mimeType: String? = null,
+    /**
+     * Cảnh báo về chất lượng phát, hiển thị cạnh tên bài.
+     *
+     * Khác với [unplayableReason]: bài vẫn phát được, chỉ là YouTube chỉ phục vụ
+     * một phần (thiếu poToken thì URL bị giới hạn ~1 MiB đầu).
+     */
+    val streamWarning: String? = null
 ) {
     val durationFormatted: String
         get() {

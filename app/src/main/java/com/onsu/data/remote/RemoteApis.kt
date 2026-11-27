@@ -143,10 +143,19 @@ object RemoteMusicCatalog {
     }
 
     suspend fun resolveStreamUrl(source: TrackSource, sourceId: String, currentUrl: String): String = withContext(Dispatchers.IO) {
-        if (source == TrackSource.AUDIUS && sourceId.isNotBlank()) {
-            "https://discoveryprovider.audius.co/v1/tracks/$sourceId/stream?app_name=$APP_NAME"
-        } else {
-            currentUrl
+        when (source) {
+            TrackSource.AUDIUS -> if (sourceId.isNotBlank()) {
+                "https://discoveryprovider.audius.co/v1/tracks/$sourceId/stream?app_name=$APP_NAME"
+            } else {
+                currentUrl
+            }
+            // URL YouTube sống khoảng 6 giờ rồi 403: URL cũ trong DB phải được
+            // resolve lại, không phát lại URL đã hết hạn.
+            TrackSource.YOUTUBE -> {
+                val stream = YouTubeMusicSource.resolveStream(sourceId)
+                stream?.url ?: currentUrl
+            }
+            else -> currentUrl
         }
     }
 

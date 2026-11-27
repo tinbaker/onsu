@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.onsu.data.models.Track
 import com.onsu.data.models.TrackSource
+import com.onsu.data.remote.YouTubeMusicSource
 import com.onsu.i18n.tr
 import java.io.File
 import java.io.IOException
@@ -117,6 +118,118 @@ class OkHttpAudioFetcher(
 }
 
 /**
+ * Tải audio từ URL của googlevideo (nguồn YouTube).
+ *
+ * GET trần bị 403 — phải dùng **bounded range**, giống hệt tầng phát
+ * ([com.onsu.player.YouTubeDataSource]).
+ *
+ * Lưu ý: URL YouTube chỉ phục vụ khoảng 1 MiB đầu file khi thiếu poToken, nên
+ * phần lớn bài sẽ bị cắt. Trường hợp đó báo lỗi rõ ràng thay vì lưu một tệp
+ * nửa vời vào thư viện.
+ */
+class YouTubeAudioFetcher(
+    private val client: OkHttpClient = defaultClient()
+) : AudioFetcher {
+
+    override suspend fun fetch(
+        url: String,
+        target: File,
+        onProgress: (Float) -> Unit
+    ): String? = withContext(Dispatchers.IO) {
+        var position = 0L
+        var total = 0L
+        var contentType: String? = null
+        var lastReportedPercent = -1
+
+        target.outputStream().use { output ->
+            while (true) {
+                val end = position + CHUNK - 1
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Range", "bytes=" + position + "-" + end)
+                    .header("Accept-Encoding", "identity")
+                    .header("User-Agent", YouTubeMusicSource.USER_AGENT)
+                    .header("Referer", "https://www.youtube.com/")
+                    .build()
+
+                val response = client.newCall(request).execute()
+                val code = response.code
+                if (code == 403) {
+                    response.close()
+                    throw DownloadException(
+                        tr(
+                            "YouTube stopped serving this track after part of it was downloaded.",
+                            "YouTube ngừng phục vụ bài này sau khi tải được một phần."
+                        )
+                    )
+                }
+                if (code != 206) {
+                    response.close()
+                    throw DownloadException(
+                        tr(
+                            "The music server returned error " + code + ". Try again later.",
+                            "Máy chủ nhạc trả về lỗi " + code + ". Thử lại sau."
+                        )
+                    )
+                }
+
+                response.use { resp ->
+                    if (contentType == null) contentType = resp.header("Content-Type")
+                    val chunkTotal = resp.header("Content-Range")
+                        ?.substringAfter('/')
+                        ?.trim()
+                        ?.toLongOrNull()
+                    if (chunkTotal != null && chunkTotal > 0L) total = chunkTotal
+
+                    val body = resp.body ?: throw DownloadException(
+                        tr(
+                            "The music server returned no audio data.",
+                            "Máy chủ không trả về dữ liệu âm thanh."
+                        )
+                    )
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            position += read
+                            if (total > 0L) {
+                                val percent = ((position * 100) / total).toInt().coerceIn(0, 100)
+                                if (percent != lastReportedPercent && percent % 5 == 0) {
+                                    lastReportedPercent = percent
+                                    onProgress(percent / 100f)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Không biết tổng dung lượng thì không có cách nào biết đã tải đủ:
+                // dừng sau chunk đầu thay vì quay vòng vô hạn.
+                if (total <= 0L) break
+                if (position >= total) break
+            }
+        }
+        contentType
+    }
+
+    companion object {
+        private const val BUFFER_SIZE = 64 * 1024
+
+        /** 256 KiB — ngưỡng range đo được; range lớn hơn bị googlevideo từ chối. */
+        private const val CHUNK = 256 * 1024L
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+}
+
+/**
  * Tải một bài online về máy.
  *
  * Byte được ghi vào tệp tạm trong bộ nhớ riêng của app, kiểm tra xong mới đưa sang
@@ -127,11 +240,15 @@ class OkHttpAudioFetcher(
 class TrackDownloader(
     private val context: Context,
     private val fetcher: AudioFetcher = OkHttpAudioFetcher(),
-    private val publisher: DownloadPublisher = MediaStorePublisher(context)
+    private val publisher: DownloadPublisher = MediaStorePublisher(context),
+    private val youTubeFetcher: AudioFetcher = YouTubeAudioFetcher()
 ) {
     suspend fun download(track: Track, onProgress: (Float) -> Unit = {}): DownloadOutcome {
         if (track.source == TrackSource.LOCAL) {
             return DownloadOutcome.Failure("Bài này đã nằm trong máy rồi.")
+        }
+        if (track.source == TrackSource.YOUTUBE) {
+            return downloadYouTube(track, onProgress)
         }
         if (track.audioUrl.isBlank()) {
             return DownloadOutcome.Failure("Bài này không có đường dẫn phát trực tuyến.")
@@ -173,6 +290,66 @@ class TrackDownloader(
         } catch (error: Exception) {
             temp.delete()
             Log.w(TAG, "Download failed for ${track.id}: ${error.message}", error)
+            DownloadOutcome.Failure(friendlyMessage(error))
+        }
+    }
+
+    /**
+     * Tải bài YouTube.
+     *
+     * URL phát của YouTube sống chừng 6 giờ và phải lấy lại từ `/player`, nên
+     * không dùng `audioUrl` đã lưu — bài tìm kiếm được còn `audioUrl` rỗng.
+     */
+    private suspend fun downloadYouTube(
+        track: Track,
+        onProgress: (Float) -> Unit
+    ): DownloadOutcome {
+        val stream = try {
+            YouTubeMusicSource.resolveStream(track.sourceId)
+        } catch (error: Exception) {
+            Log.w(TAG, "resolve YouTube stream failed for " + track.id, error)
+            null
+        } ?: return DownloadOutcome.Failure(
+            tr(
+                "YouTube wouldn't serve this track right now.",
+                "YouTube không phục vụ bài này lúc này."
+            )
+        )
+
+        val directory = DownloadStore.cacheDirectory(context)
+        val temp = File(directory, DownloadStore.sanitize(track.id) + ".part")
+        temp.delete()
+
+        return try {
+            val contentType = youTubeFetcher.fetch(stream.url, temp) { onProgress(it) }
+
+            if (!looksLikeAudio(temp)) {
+                temp.delete()
+                return DownloadOutcome.Failure(
+                    "Máy chủ trả về dữ liệu không phải âm thanh — bài có thể đã bị gỡ."
+                )
+            }
+
+            val extension = extensionFor(contentType, stream.url)
+            val request = PublishRequest(
+                displayName = DownloadStore.fileName(track.artist, track.title, extension),
+                mimeType = mimeTypeFor(extension),
+                title = track.title,
+                artist = track.artist,
+                album = track.album
+            )
+            val published = publisher.publish(temp, request)
+            temp.delete()
+
+            onProgress(1f)
+            DownloadStore.register(track.id, published.uri.toString())
+            DownloadOutcome.Success(published.uri, published.displayName, published.fileSizeBytes)
+        } catch (error: CancellationException) {
+            temp.delete()
+            throw error
+        } catch (error: Exception) {
+            temp.delete()
+            Log.w(TAG, "Download failed for " + track.id + ": " + error.message, error)
             DownloadOutcome.Failure(friendlyMessage(error))
         }
     }

@@ -2,6 +2,7 @@ package com.onsu.data.repository
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.room.withTransaction
 import com.onsu.data.download.DownloadOutcome
 import com.onsu.data.download.DownloadPublisher
@@ -25,6 +26,8 @@ import com.onsu.data.models.Track
 import com.onsu.data.models.TrackSource
 import com.onsu.data.models.UserProfile
 import com.onsu.data.remote.RemoteMusicCatalog
+import com.onsu.data.remote.YouTubeMusicSource
+import com.onsu.i18n.tr
 import com.onsu.data.scanner.LocalMusicScanner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -83,7 +86,7 @@ class MusicRepository(
                     artworkUrl = entity.artworkUrl,
                     durationMs = entity.durationMs,
                     genre = entity.genre,
-                    source = TrackSource.valueOf(entity.source),
+                    source = safeSource(entity.source),
                     sourceId = entity.sourceId,
                     audioUrl = entity.streamUrl,
                     isLiked = true
@@ -173,7 +176,7 @@ class MusicRepository(
                         artworkUrl = entity.artworkUrl,
                         durationMs = entity.durationMs,
                         genre = entity.genre,
-                        source = TrackSource.valueOf(entity.source),
+                        source = safeSource(entity.source),
                         sourceId = entity.sourceId,
                         audioUrl = entity.streamUrl
                     )
@@ -360,7 +363,7 @@ class MusicRepository(
         artworkUrl = artworkUrl,
         durationMs = durationMs,
         genre = genre,
-        source = TrackSource.valueOf(source),
+        source = safeSource(source),
         sourceId = sourceId,
         audioUrl = streamUrl,
         isDownloaded = true,
@@ -390,7 +393,7 @@ class MusicRepository(
 
     suspend fun restorePlaybackSession(): PlaybackSession? {
         val entity = db.sessionDao().getSession(currentOwnerId()) ?: return null
-        val source = TrackSource.valueOf(entity.source)
+        val source = safeSource(entity.source)
         val resolvedUrl = RemoteMusicCatalog.resolveStreamUrl(source, entity.sourceId, entity.streamUrl)
 
         return PlaybackSession(
@@ -516,6 +519,68 @@ class MusicRepository(
         return mergeCandidatePool(local, remote)
     }
 
+    /**
+     * Tìm bài trên YouTube.
+     *
+     * YouTube là **nguồn tìm kiếm theo yêu cầu**, không phải nguồn gợi ý: kho gợi
+     * ý vẫn của Audius, còn YouTube chỉ xuất hiện khi người dùng gõ tìm kiếm —
+     * đúng như tìm trong máy.
+     */
+    suspend fun searchYouTube(query: String, limit: Int = 12): List<Track> =
+        YouTubeMusicSource.search(query, limit)
+
+    /**
+     * Chuẩn bị một bài để phát.
+     *
+     * Bài YouTube lúc tìm kiếm **chưa có URL phát**: URL đó chỉ lấy được từ
+     * `/player`, và sống chừng 6 giờ. Vì vậy URL phải lấy lại **mỗi lần phát**,
+     * kể cả khi bài đã có `audioUrl` trong DB (playlist/liked lưu URL của lần
+     * nghe trước — phát lại URL đó chỉ nhận 403). [YouTubeMusicSource] cache
+     * trong bộ nhớ nên lần phát trong cùng phiên không tốn thêm request.
+     *
+     * Kết quả probe đuôi file đã có sẵn trong [YouTubeMusicSource.YouTubeStream]
+     * (resolve đã dò để chọn client), nên không dò lại lần nữa.
+     */
+    suspend fun prepareForPlayback(track: Track): Track {
+        if (track.source != TrackSource.YOUTUBE) return track
+        // Bài đã tải về máy thì player đọc tệp cục bộ, không cần URL mạng.
+        if (DownloadStore.uriFor(track.id) != null) return track
+
+        val stream = try {
+            YouTubeMusicSource.resolveStream(track.sourceId)
+        } catch (error: Exception) {
+            Log.w("MusicRepository", "resolve YouTube stream failed", error)
+            null
+        }
+
+        if (stream == null) {
+            // Không resolve được nhưng đang có URL cũ: vẫn thử phát, biết đâu URL
+            // còn sống — thà thử rồi báo lỗi của player còn hơn chặn luôn.
+            if (track.audioUrl.isNotBlank()) return track
+            return track.copy(
+                isPlayable = false,
+                unplayableReason = tr(
+                    "YouTube wouldn't serve this track right now.",
+                    "YouTube không phục vụ bài này lúc này."
+                )
+            )
+        }
+
+        return track.copy(
+            audioUrl = stream.url,
+            mimeType = YouTubeMusicSource.normalizeMimeType(stream.mimeType),
+            durationMs = if (stream.durationMs > 0L) stream.durationMs else track.durationMs,
+            streamWarning = if (stream.capped) {
+                tr(
+                    "YouTube is only serving the beginning of this track right now.",
+                    "YouTube hiện chỉ phát được phần đầu của bài này."
+                )
+            } else {
+                null
+            }
+        )
+    }
+
     private suspend fun buildRemotePool(): List<Track> {
         val pool = fetchRemoteCatalog().toMutableList()
         // Không có bài nào từ mạng nghĩa là đang offline (hoặc Audius chết hẳn): trả
@@ -536,11 +601,43 @@ class MusicRepository(
         return pool
     }
 
+    /**
+     * Đọc tên nguồn từ DB mà không làm sập app.
+     *
+     * Tên nguồn do app tự ghi, nên bình thường luôn hợp lệ — nhưng `valueOf` ném
+     * `IllegalArgumentException` khi gặp tên lạ, và một dòng dữ liệu hỏng đủ
+     * làm màn hình thư viện trắng. Nguồn lạ thì coi như Audius.
+     */
+    private fun safeSource(name: String): TrackSource =
+        runCatching { TrackSource.valueOf(name) }.getOrDefault(TrackSource.AUDIUS)
+
     companion object {
+        /**
+         * Hạn mức riêng cho từng nguồn trong kho ứng viên.
+         *
+         * Trước đây một `take(100)` áp cho toàn bộ nhạc từ mạng, nên nguồn đứng
+         * sau bị cắt sạch khi nguồn đứng trước đã đủ 100 bài. Mỗi nguồn giờ có
+         * hạn mức riêng, nên thêm YouTube không làm mất bài của nguồn cũ.
+         */
+        private val PER_SOURCE_QUOTA = mapOf(
+            TrackSource.AUDIUS to 100,
+            TrackSource.YOUTUBE to 40,
+            TrackSource.JAMENDO to 40
+        )
+        private const val DEFAULT_REMOTE_QUOTA = 40
+
         /** The 100-track discovery cap applies only to remote music, never device files. */
-        internal fun mergeCandidatePool(local: List<Track>, remote: List<Track>): List<Track> =
-            (local + remote.filter { it.audioUrl.isNotBlank() }.distinctBy { it.id }.take(100))
+        internal fun mergeCandidatePool(local: List<Track>, remote: List<Track>): List<Track> {
+            val cappedRemote = remote
                 .filter { it.audioUrl.isNotBlank() }
                 .distinctBy { it.id }
+                .groupBy { it.source }
+                .flatMap { (source, tracks) ->
+                    tracks.take(PER_SOURCE_QUOTA[source] ?: DEFAULT_REMOTE_QUOTA)
+                }
+            return (local + cappedRemote)
+                .filter { it.audioUrl.isNotBlank() }
+                .distinctBy { it.id }
+        }
     }
 }
