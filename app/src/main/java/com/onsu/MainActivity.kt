@@ -211,7 +211,14 @@ fun MainAppHost(
 
     val repository = remember { MusicRepository(context.applicationContext) }
     val queueManager = remember { QueueManager() }
-    val playerConnection = remember { PlayerConnection(context, queueManager, scope) }
+    // Bài YouTube lúc tìm kiếm chưa có URL phát (URL đó chỉ lấy được từ
+    // /player và sống chừng 6 giờ), nên player cần resolver để lấy URL thật
+    // trước khi đưa bài vào queue.
+    val playerConnection = remember {
+        PlayerConnection(context, queueManager, scope) { track ->
+            repository.prepareForPlayback(track)
+        }
+    }
 
     // Xác thực thật: Credential Manager cho Google, dịch vụ ngoài cho mã 6 số.
     // Cả hai đều đọc cấu hình từ .env; thiếu cấu hình thì báo lỗi chứ không giả lập.
@@ -225,6 +232,10 @@ fun MainAppHost(
     var currentScreen by remember { mutableStateOf(AppScreen.AUTH) }
     var selectedPlaylistDetail by remember { mutableStateOf<Playlist?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    // Nguồn YouTube: tìm kiếm theo yêu cầu của người dùng, tách khỏi kho gợi ý.
+    var youtubeResults by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var isSearchingYouTube by remember { mutableStateOf(false) }
+    var youtubeMessage by remember { mutableStateOf<String?>(null) }
     var isNowPlayingOpen by remember { mutableStateOf(false) }
 
     var selectedSeedGenres by remember { mutableStateOf(setOf<String>()) }
@@ -414,6 +425,37 @@ fun MainAppHost(
             } else {
                 repository.saveLikedTrack(track)
                 queueManager.recordLike(track.id, true)
+            }
+        }
+    }
+
+    /**
+     * Tìm bài trên YouTube.
+     *
+     * YouTube là nguồn **tìm kiếm theo yêu cầu**, không phải nguồn gợi ý: người
+     * dùng gõ từ khoá rồi bấm nút, kho gợi ý vẫn thuộc về Audius.
+     */
+    fun searchYouTube() {
+        val query = searchQuery.trim()
+        if (query.isBlank() || isSearchingYouTube) return
+        isSearchingYouTube = true
+        youtubeMessage = null
+        scope.launch {
+            val results = try {
+                repository.searchYouTube(query)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w("MainActivity", "YouTube search failed", error)
+                null
+            }
+            isSearchingYouTube = false
+            if (results == null) {
+                youtubeResults = emptyList()
+                youtubeMessage = strings.searchYouTubeFailed
+            } else {
+                youtubeResults = results
+                youtubeMessage = if (results.isEmpty()) strings.searchYouTubeEmpty else null
             }
         }
     }
@@ -1136,7 +1178,11 @@ fun MainAppHost(
                     onToggleLike = { track -> toggleLikeTrack(track) },
                     onAddToPlaylist = { track -> trackForPlaylistDialog = track },
                     downloadState = downloadState,
-                    onToggleDownload = { track -> toggleDownload(track) }
+                    onToggleDownload = { track -> toggleDownload(track) },
+                    youtubeResults = youtubeResults,
+                    isSearchingYouTube = isSearchingYouTube,
+                    youtubeMessage = youtubeMessage,
+                    onSearchYouTube = { searchYouTube() }
                 )
 
                 AppScreen.LOCAL_MUSIC -> LocalMusicScreen(

@@ -122,6 +122,13 @@ interface AppStrings {
     val searchEmptyTitle: String
     val searchEmptyBody: String
 
+    // Nguồn YouTube
+    val searchYouTubeAction: String
+    val searchYouTubeSearching: String
+    val searchYouTubeTitle: String
+    val searchYouTubeEmpty: String
+    val searchYouTubeFailed: String
+
     // Nhạc trong máy
     val localTitle: String
     val localNoPermission: String
@@ -338,6 +345,12 @@ object EnglishStrings : AppStrings {
     override val searchEmptyTitle = "Type something"
     override val searchEmptyBody =
         "Search across audio on your device and the open online catalog."
+
+    override val searchYouTubeAction = "Search on YouTube"
+    override val searchYouTubeSearching = "Searching YouTube…"
+    override val searchYouTubeTitle = "From YouTube"
+    override val searchYouTubeEmpty = "No results on YouTube."
+    override val searchYouTubeFailed = "YouTube search failed. Check your connection."
 
     override val localTitle = "On this device"
     override val localNoPermission = "Audio permission not granted"
@@ -560,6 +573,12 @@ object VietnameseStrings : AppStrings {
     override val searchEmptyTitle = "Gõ gì đó đi"
     override val searchEmptyBody =
         "Tìm kiếm đồng thời bài hát có sẵn trong máy và kho nhạc mở trực tuyến."
+
+    override val searchYouTubeAction = "Tìm trên YouTube"
+    override val searchYouTubeSearching = "Đang tìm trên YouTube…"
+    override val searchYouTubeTitle = "Từ YouTube"
+    override val searchYouTubeEmpty = "Không có kết quả trên YouTube."
+    override val searchYouTubeFailed = "Tìm trên YouTube thất bại. Kiểm tra mạng rồi thử lại."
 
     override val localTitle = "Nhạc trong máy"
     override val localNoPermission = "Chưa cấp quyền âm thanh"

@@ -2,6 +2,7 @@ package com.onsu.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -16,6 +17,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +31,15 @@ import kotlinx.coroutines.launch
 class PlayerConnection(
     private val context: Context,
     private val queueManager: QueueManager,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    /**
+     * Giải URL phát cho bài cần resolve trước khi vào queue.
+     *
+     * Bài YouTube lúc tìm kiếm **chưa có URL phát**: URL đó chỉ lấy được từ
+     * `/player` và sống chừng 6 giờ. Không resolve trước thì media item mang
+     * URI rỗng và player báo lỗi ngay khi bấm phát.
+     */
+    private val trackResolver: (suspend (Track) -> Track)? = null
 ) {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     var controller: MediaController? = null
@@ -236,8 +248,12 @@ class PlayerConnection(
                     artworkUrl = metadata.artworkUri?.toString(),
                     durationMs = if (index == player.currentMediaItemIndex) player.duration.coerceAtLeast(0L) else 0L,
                     genre = metadata.genre?.toString() ?: "Local Audio",
-                    source = if (item.mediaId.startsWith("local_") || uri?.scheme in listOf("content", "file"))
-                        TrackSource.LOCAL else TrackSource.AUDIUS,
+                    source = when {
+                        item.mediaId.startsWith("local_") || uri?.scheme in listOf("content", "file") ->
+                            TrackSource.LOCAL
+                        item.mediaId.startsWith("yt_") -> TrackSource.YOUTUBE
+                        else -> TrackSource.AUDIUS
+                    },
                     audioUrl = uri?.toString().orEmpty()
                 )
             }
@@ -285,12 +301,52 @@ class PlayerConnection(
     /**
      * Phát một danh sách bài rời (playlist, kết quả tìm kiếm, nhạc local).
      * Queue phải được thay trước, nếu không cầu nối sẽ kéo player về queue cũ.
+     *
+     * Bài cần resolve (YouTube) được giải URL **trước khi** vào queue, nên
+     * bấm phát có độ trễ bằng một round trip — đổi lại media item luôn mang
+     * một URL thật thay vì URI rỗng.
      */
     fun playTracks(tracks: List<Track>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
-        queueManager.replaceQueue(tracks, safeIndex)
-        setQueueAndPlay(tracks, safeIndex, 0L)
+        scope.launch {
+            val resolved = resolveTracks(tracks)
+            // Bài không lấy được URL phát sẽ cho media item rỗng, nên loại khỏi
+            // queue thay vì đẩy cho player một URI không hợp lệ.
+            val ready = resolved.filter { it.audioUrl.isNotBlank() }
+            val target = tracks[safeIndex]
+            val targetIndex = ready.indexOfFirst { it.id == target.id }
+            if (targetIndex < 0) {
+                _playbackError.value = resolved.firstOrNull { it.id == target.id }?.unplayableReason
+                    ?: tr(
+                        "Couldn't play this track right now.",
+                        "Không phát được bài này lúc này."
+                    )
+                return@launch
+            }
+            queueManager.replaceQueue(ready, targetIndex)
+            setQueueAndPlay(ready, targetIndex, 0L)
+        }
+    }
+
+    /**
+     * Giải URL cho các bài cần nó (nguồn YouTube), chạy song song vì mỗi bài
+     * là một round trip riêng tới `/player`.
+     */
+    private suspend fun resolveTracks(tracks: List<Track>): List<Track> {
+        val resolver = trackResolver ?: return tracks
+        return coroutineScope {
+            tracks.map { track ->
+                async {
+                    try {
+                        resolver(track)
+                    } catch (error: Exception) {
+                        Log.w("PlayerConnection", "resolve track failed: " + error.message)
+                        track
+                    }
+                }
+            }.awaitAll()
+        }
     }
 
     fun playTrackAtIndex(index: Int) {

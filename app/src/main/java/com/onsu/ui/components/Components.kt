@@ -239,13 +239,18 @@ fun TrackRow(
                 SourceBadge(source = track.source)
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (track.isPlayable) {
-                        "${track.artist} · ${track.durationFormatted}"
-                    } else {
-                        track.unplayableReason ?: strings.trackUnplayableFallback
+                    text = when {
+                        !track.isPlayable -> track.unplayableReason ?: strings.trackUnplayableFallback
+                        // Bài vẫn phát được, nhưng YouTube chỉ phục vụ một phần.
+                        track.streamWarning != null -> track.streamWarning
+                        else -> "${track.artist} · ${track.durationFormatted}"
                     },
                     style = MixtapeTypography.labelSmall,
-                    color = if (!track.isPlayable) MixtapeTokens.StateWarn else MixtapeTokens.TextSecondary,
+                    color = if (!track.isPlayable || track.streamWarning != null) {
+                        MixtapeTokens.StateWarn
+                    } else {
+                        MixtapeTokens.TextSecondary
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -389,7 +394,11 @@ fun SourceBadge(source: TrackSource) {
                 )
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(
-                    text = if (source == TrackSource.JAMENDO) "JAM" else "AUD",
+                    text = when (source) {
+                        TrackSource.JAMENDO -> "JAM"
+                        TrackSource.YOUTUBE -> "YT"
+                        else -> "AUD"
+                    },
                     style = MixtapeTypography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                     color = MixtapeTokens.SourceOnline
                 )
@@ -716,6 +725,19 @@ fun NowPlayingSheet(
                 textAlign = TextAlign.Center,
                 color = MixtapeTokens.TextSecondary
             )
+
+            // YouTube có thể chỉ phục vụ ~1 MiB đầu bài. Báo ngay ở đây (nơi người
+            // dùng đang nghe) để bài không tự dừng giữa chừng mà không có lý do.
+            if (track.streamWarning != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = track.streamWarning,
+                    style = MixtapeTypography.labelSmall,
+                    textAlign = TextAlign.Center,
+                    color = MixtapeTokens.StateWarn
+                )
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 

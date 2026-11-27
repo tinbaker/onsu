@@ -25,10 +25,17 @@ object MediaItemBuilder {
 
         val uri = localUri ?: Uri.parse(track.audioUrl)
 
-        return MediaItem.Builder()
+        val builder = MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(uri)
             .setMediaMetadata(metadata)
-            .build()
+
+        // YouTube trả về .webm (opus) hoặc .m4a: nói thẳng container để Media3
+        // không phải đoán từ vài byte đầu.
+        if (!track.mimeType.isNullOrBlank()) {
+            builder.setMimeType(track.mimeType)
+        }
+
+        return builder.build()
     }
 }

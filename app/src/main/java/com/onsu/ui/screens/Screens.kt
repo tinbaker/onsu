@@ -866,7 +866,13 @@ fun SearchScreen(
     onToggleLike: (Track) -> Unit,
     onAddToPlaylist: ((Track) -> Unit)? = null,
     downloadState: DownloadUiState = DownloadUiState.Empty,
-    onToggleDownload: (Track) -> Unit = {}
+    onToggleDownload: (Track) -> Unit = {},
+    /** Kết quả tìm trên YouTube — hiển thị thành một mục riêng dưới kho trong máy. */
+    youtubeResults: List<Track> = emptyList(),
+    isSearchingYouTube: Boolean = false,
+    /** Thông báo lỗi / rỗng của tìm kiếm YouTube. */
+    youtubeMessage: String? = null,
+    onSearchYouTube: () -> Unit = {}
 ) {
     val strings = LocalStrings.current
     val filtered = remember(query, candidatePool) {
@@ -900,6 +906,50 @@ fun SearchScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = MixtapeTokens.Space4, vertical = 8.dp).testTag("search_text_input")
         )
 
+        // Nguồn YouTube: tìm trực tiếp trên YouTube Music, tách khỏi kho trong máy.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MixtapeTokens.Space4, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onSearchYouTube,
+                enabled = query.isNotBlank() && !isSearchingYouTube,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.testTag("search_youtube_button")
+            ) {
+                if (isSearchingYouTube) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MixtapeTokens.AccentPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.searchYouTubeSearching)
+                } else {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(strings.searchYouTubeAction)
+                }
+            }
+        }
+
+        if (youtubeMessage != null) {
+            Text(
+                text = youtubeMessage,
+                style = MixtapeTypography.labelSmall,
+                color = MixtapeTokens.StateWarn,
+                modifier = Modifier
+                    .padding(horizontal = MixtapeTokens.Space4, vertical = 4.dp)
+                    .testTag("search_youtube_message")
+            )
+        }
+
         if (query.isBlank()) {
             EmptyPlaceholder(strings.searchEmptyTitle, strings.searchEmptyBody)
         } else {
@@ -915,6 +965,34 @@ fun SearchScreen(
                         onToggleDownload = { onToggleDownload(track) },
                         onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } }
                     )
+                }
+
+                if (youtubeResults.isNotEmpty()) {
+                    item(key = "youtube_header") {
+                        Text(
+                            text = strings.searchYouTubeTitle,
+                            style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MixtapeTokens.AccentPrimary,
+                            modifier = Modifier.padding(
+                                start = MixtapeTokens.Space4,
+                                end = MixtapeTokens.Space4,
+                                top = 16.dp,
+                                bottom = 4.dp
+                            )
+                        )
+                    }
+                    items(youtubeResults, key = { it.id }) { track ->
+                        DownloadAwareTrackRow(
+                            track = track,
+                            downloadState = downloadState,
+                            isCurrentTrack = track.id == currentTrackId,
+                            isPlaying = isPlaying,
+                            onClick = { onPlayTrack(track) },
+                            onToggleLike = { onToggleLike(track) },
+                            onToggleDownload = { onToggleDownload(track) },
+                            onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } }
+                        )
+                    }
                 }
             }
         }
