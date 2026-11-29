@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -55,6 +56,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -76,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -84,6 +87,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -100,10 +104,13 @@ import com.onsu.data.models.Playlist
 import com.onsu.data.models.TasteLevel
 import com.onsu.data.models.Track
 import com.onsu.data.models.UserProfile
+import com.onsu.data.remote.YouTubeMusicSource.SearchFilter
 import com.onsu.i18n.AppLanguage
 import com.onsu.i18n.AppStrings
 import com.onsu.i18n.LocalStrings
+import com.onsu.i18n.reasonLabel
 import com.onsu.i18n.tasteLabel
+import com.onsu.scoring.AffinityModel
 import com.onsu.ui.DownloadUiState
 import com.onsu.ui.components.CharacterBubble
 import com.onsu.ui.components.DownloadAwareTrackRow
@@ -113,6 +120,8 @@ import com.onsu.ui.components.rememberBottomOverscrollRefresh
 import com.onsu.ui.theme.AppThemeMode
 import com.onsu.ui.theme.MixtapeTokens
 import com.onsu.ui.theme.MixtapeTypography
+import com.onsu.ui.theme.inheritColor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 val AvailableSeedGenres = listOf(
@@ -202,8 +211,11 @@ fun OnboardingSeedsScreen(
         ) {
             Text(
                 text = if (canProceed) strings.continueLabel else strings.selectAtLeastThree,
-                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                color = if (canProceed) Color.White else MixtapeTokens.TextDisabled
+                // Nút bị vô hiệu hoá cho tới khi chọn đủ 3 thể loại. `inheritColor` để
+                // nút tự cấp màu disabled chuẩn của Material (`onSurface` mờ 38%) thay
+                // vì tự đoán bằng `TextDisabled` — ở theme sáng, nền disabled là
+                // `BgRaised` gần trắng nên màu đoán tay rất dễ chìm.
+                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold).inheritColor
             )
         }
     }
@@ -219,9 +231,26 @@ fun ChipsGrid(items: List<String>, selected: Set<String>, onToggle: (String) -> 
                     FilterChip(
                         selected = isChecked,
                         onClick = { onToggle(item) },
-                        label = { Text(item, style = MixtapeTypography.bodyMedium) },
+                        // `inheritColor` để chip tự cấp màu chữ theo trạng thái
+                        // (`selectedLabelColor` / `labelColor` ngay bên dưới). Không truyền
+                        // `color` tường minh: màu ghi trong `MixtapeTypography.bodyMedium`
+                        // sẽ thắng màu của `FilterChipDefaults`, làm chip đã chọn hiện chữ
+                        // xám mờ trên nền tím.
+                        label = {
+                            Text(
+                                text = item,
+                                style = MixtapeTypography.bodyMedium.inheritColor
+                            )
+                        },
                         leadingIcon = if (isChecked) {
-                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         } else null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MixtapeTokens.AccentPrimary,
@@ -313,7 +342,7 @@ fun OnboardingFolderGuideScreen(
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("folder_open_manager_button")
         ) {
-            Text(strings.startListening, style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
+            Text(strings.startListening, style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold).inheritColor)
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -323,9 +352,147 @@ fun OnboardingFolderGuideScreen(
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("folder_skip_button")
         ) {
-            Text(strings.later, style = MixtapeTypography.bodyLarge)
+            Text(strings.later, style = MixtapeTypography.bodyLarge.inheritColor)
         }
         Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+/**
+ * Ô search ngang trên trang Discover.
+ *
+ * Typeahead có debounce 300 ms vì endpoint gợi ý được gọi theo từng phím gõ: không có
+ * debounce thì "sơn tùng" tốn 8 request, và cái sau luôn về muộn hơn cái trước nên kết
+ * quả hiển thị sẽ là của tiền tố ngắn nhất chứ không phải của từ người dùng đã gõ xong.
+ *
+ * **Gợi ý nằm trong luồng bố cục, ngay dưới ô nhập** — không phải `DropdownMenu`.
+ * `DropdownMenu` là một cửa sổ popup canh theo ô neo, nên trên máy thật nó vẽ **đè
+ * lên** chính ô nhập (che mất chữ đang gõ) và cướp focus khỏi `TextField`, làm bàn
+ * phím bị đóng giữa lúc gõ. Một danh sách thường không có hai hệ quả đó: nó chỉ đẩy
+ * phần nội dung phía dưới xuống, đúng như mọi app có autocomplete.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InlineSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onFetchSuggestions: suspend (String) -> List<String>,
+    onSubmit: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalStrings.current
+    var loading by remember { mutableStateOf(false) }
+    // Danh sách gợi ý thuộc về **ô nhập này**, không phải của màn hình cha: cha không
+    // bao giờ cần đọc nó, và khi nó nằm ở cha thì rất dễ quên gán kết quả trả về —
+    // đúng lỗi đã xảy ra ở đây (dropdown mở ra nhưng rỗng, vì state ở cha không được
+    // cập nhật).
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // Debounce: mỗi lần `query` đổi thì effect cũ bị huỷ, nên chỉ lần gõ cuối cùng
+    // thực sự đi tới mạng. `delay` nằm trong effect nên việc huỷ là miễn phí.
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            loading = false
+            suggestions = emptyList()
+            return@LaunchedEffect
+        }
+        loading = true
+        delay(300)
+        val fetched = onFetchSuggestions(trimmed)
+        loading = false
+        // Không hiện gợi ý nếu người dùng đã xoá hết hoặc đổi từ trong lúc chờ.
+        suggestions = if (query.trim() == trimmed) fetched else emptyList()
+    }
+
+    // Ẩn danh sách khi ô nhập mất focus: người dùng bấm sang chỗ khác thì gợi ý
+    // không còn là thứ họ đang quan tâm, và để nguyên sẽ chiếm chỗ của danh sách nhạc.
+    var focused by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text(strings.searchInlineHint, color = MixtapeTokens.TextSecondary) },
+            leadingIcon = {
+                Icon(Icons.Default.Search, contentDescription = null, tint = MixtapeTokens.TextSecondary)
+            },
+            trailingIcon = {
+                when {
+                    loading -> CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MixtapeTokens.AccentPrimary
+                    )
+                    query.isNotBlank() -> IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Default.Clear, contentDescription = strings.close, tint = MixtapeTokens.TextSecondary)
+                    }
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                suggestions = emptyList()
+                onSubmit(query)
+            }),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MixtapeTokens.BgSurface,
+                unfocusedContainerColor = MixtapeTokens.BgSurface,
+                focusedBorderColor = MixtapeTokens.AccentPrimary,
+                unfocusedBorderColor = MixtapeTokens.BgRaised
+            ),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused }
+                .testTag("discover_search_input")
+        )
+
+        if (focused && suggestions.isNotEmpty()) {
+            // Nền riêng + bo góc: danh sách này nằm ngay trên danh sách nhạc, không có
+            // nền thì hai loại dòng trông giống nhau và không rõ đâu là gợi ý.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .background(MixtapeTokens.BgSurface, RoundedCornerShape(16.dp))
+                    .border(1.dp, MixtapeTokens.BgRaised, RoundedCornerShape(16.dp))
+                    .testTag("discover_search_suggestions")
+            ) {
+                // Giới hạn 6 dòng: đủ để chọn, không đẩy danh sách nhạc xuống quá xa.
+                suggestions.take(6).forEachIndexed { index, suggestion ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MixtapeTokens.BgRaised.copy(alpha = 0.5f))
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                // Xoá gợi ý ngay: giữ lại thì danh sách cũ vẫn nằm đó
+                                // trong lúc màn hình Search đang mở.
+                                suggestions = emptyList()
+                                onQueryChange(suggestion)
+                                onSubmit(suggestion)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MixtapeTokens.TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = suggestion,
+                            style = MixtapeTypography.bodyMedium,
+                            color = MixtapeTokens.TextPrimary
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -337,13 +504,17 @@ fun MainAutoPlaylistScreen(
     isPlaying: Boolean,
     activeStyle: TasteLevel,
     onSelectStyle: (TasteLevel) -> Unit,
+    /** Vì sao từng bài có mặt — lấy từ `QueueManager.reasons`. */
+    reasons: Map<String, AffinityModel.Reason> = emptyMap(),
     onPlayTrackIndex: (Int) -> Unit,
     onToggleLike: (Track) -> Unit,
     onToggleDownload: (Track) -> Unit,
     downloadState: DownloadUiState = DownloadUiState.Empty,
     onAddToPlaylist: (Track) -> Unit = {},
-    onOpenSearch: () -> Unit,
+    onOpenSearch: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    /** Lấy gợi ý cụm từ khi đang gõ. Trả rỗng nếu mất mạng. */
+    onFetchSuggestions: suspend (String) -> List<String> = { emptyList() },
     isRefreshing: Boolean = false,
     canLoadMore: Boolean = true,
     isOffline: Boolean = false,
@@ -352,6 +523,12 @@ fun MainAutoPlaylistScreen(
 ) {
     val strings = LocalStrings.current
     val listState = rememberLazyListState()
+
+    // Ô search ở đây chỉ là **cửa vào**: nó giữ chữ người dùng đang gõ và đưa nguyên
+    // câu đó sang màn hình Search. Không giữ kết quả ở lại đây, vì nếu giữ thì cùng
+    // một truy vấn sẽ có hai bản sao state (một ở Discover, một ở Search) và chúng
+    // sẽ lệch nhau ngay lần đầu người dùng quay lại Discover.
+    var inlineQuery by remember { mutableStateOf("") }
 
     // `queue` is a new list on every emission, so the size has to be tracked as state
     // for the derived value below to stay fresh inside a long-lived LazyListState.
@@ -401,13 +578,21 @@ fun MainAutoPlaylistScreen(
                 modifier = Modifier.weight(1f)
             )
 
-            IconButton(onClick = onOpenSearch, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Search, contentDescription = strings.searchAction, tint = MixtapeTokens.TextPrimary)
-            }
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = strings.settingsAction, tint = MixtapeTokens.TextPrimary)
             }
         }
+
+        // Ô search ngang, cố định ngay dưới tiêu đề. Trước đây chỉ có một icon kính lúp
+        // nằm cạnh icon Settings — hai icon cùng kích thước, cùng màu, nên không ai
+        // đoán được cái nào để tìm nhạc. Một ô có chữ gợi ý thì tự nó nói lên công dụng.
+        InlineSearchBar(
+            query = inlineQuery,
+            onQueryChange = { inlineQuery = it },
+            onFetchSuggestions = onFetchSuggestions,
+            onSubmit = { onOpenSearch(it) },
+            modifier = Modifier.padding(horizontal = MixtapeTokens.Space4)
+        )
 
         LevelSegmented(
             currentLevel = activeStyle,
@@ -462,7 +647,10 @@ fun MainAutoPlaylistScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                         }
-                        Text(if (isRefreshing) strings.reloading else strings.reloadSuggestions, style = MixtapeTypography.bodyMedium)
+                        Text(
+                            if (isRefreshing) strings.reloading else strings.reloadSuggestions,
+                            style = MixtapeTypography.bodyMedium.inheritColor
+                        )
                     }
                 }
             }
@@ -487,7 +675,8 @@ fun MainAutoPlaylistScreen(
                             onClick = { onPlayTrackIndex(index) },
                             onToggleLike = { onToggleLike(track) },
                             onToggleDownload = { onToggleDownload(track) },
-                            onAddToPlaylist = { onAddToPlaylist(track) }
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            reason = reasons[track.id]?.let { strings.reasonLabel(it) }
                         )
                     }
 
@@ -591,7 +780,10 @@ private fun OfflineNotice(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Text(if (isRetrying) strings.retrying else strings.retry, style = MixtapeTypography.bodyMedium)
+                    Text(
+                        if (isRetrying) strings.retrying else strings.retry,
+                        style = MixtapeTypography.bodyMedium.inheritColor
+                    )
                 }
             }
         }
@@ -611,7 +803,12 @@ fun LibraryScreen(
     onToggleDownload: (Track) -> Unit = {},
     onOpenPlaylist: (Playlist) -> Unit,
     onCreatePlaylist: (String) -> Unit,
-    onAddToPlaylist: ((Track) -> Unit)? = null
+    onAddToPlaylist: ((Track) -> Unit)? = null,
+    /**
+     * Quay lại Settings. Thư viện không còn là tab dưới đáy nên phải có đường về —
+     * nếu không, mở từ Settings xong là mắc kẹt, chỉ thoát được bằng nút Back hệ thống.
+     */
+    onBack: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -623,10 +820,21 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth().padding(horizontal = MixtapeTokens.Space4, vertical = 12.dp)
         ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack, modifier = Modifier.size(40.dp).testTag("library_back")) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = strings.close,
+                        tint = MixtapeTokens.TextPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             Text(
                 text = strings.libraryTitle,
                 style = MixtapeTypography.titleLarge.copy(fontSize = 24.sp),
-                color = MixtapeTokens.TextPrimary
+                color = MixtapeTokens.TextPrimary,
+                modifier = Modifier.weight(1f)
             )
             if (selectedTab == 1) {
                 IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.size(48.dp)) {
@@ -651,7 +859,14 @@ fun LibraryScreen(
                 FilterChip(
                     selected = selectedTab == index,
                     onClick = { selectedTab = index },
-                    label = { Text(title, style = MixtapeTypography.bodyMedium) },
+                    label = {
+                        Text(
+                            text = title,
+                            // `inheritColor`: xem ghi chú ở chip lọc của màn Search —
+                            // màu ghi trong TextStyle sẽ thắng màu của chip.
+                            style = MixtapeTypography.bodyMedium.inheritColor
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MixtapeTokens.AccentPrimary,
                         selectedLabelColor = Color.White
@@ -700,9 +915,9 @@ fun LibraryScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = MixtapeTokens.AccentPrimary),
                         shape = RoundedCornerShape(20.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
+                        Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.createFirstPlaylist, color = Color.White)
+                        Text(strings.createFirstPlaylist)
                     }
                 }
             } else {
@@ -855,6 +1070,7 @@ fun PlaylistDetailScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
     query: String,
@@ -867,14 +1083,31 @@ fun SearchScreen(
     onAddToPlaylist: ((Track) -> Unit)? = null,
     downloadState: DownloadUiState = DownloadUiState.Empty,
     onToggleDownload: (Track) -> Unit = {},
-    /** Kết quả tìm trên YouTube — hiển thị thành một mục riêng dưới kho trong máy. */
+    /** Kết quả tìm trên YouTube, đã lọc theo [filter]. */
     youtubeResults: List<Track> = emptyList(),
     isSearchingYouTube: Boolean = false,
+    /** Đang nạp thêm một trang kết quả (cuộn tới cuối danh sách). */
+    isLoadingMoreYouTube: Boolean = false,
+    /** Còn trang kế để nạp hay đã hết kết quả. */
+    hasMoreYouTube: Boolean = false,
+    /** Gọi khi cuộn gần cuối danh sách kết quả YouTube. */
+    onLoadMoreYouTube: () -> Unit = {},
     /** Thông báo lỗi / rỗng của tìm kiếm YouTube. */
     youtubeMessage: String? = null,
-    onSearchYouTube: () -> Unit = {}
+    /** Loại kết quả đang chọn. */
+    filter: SearchFilter = SearchFilter.SONG,
+    onSelectFilter: (SearchFilter) -> Unit = {},
+    /** Cụm từ đã tìm trước đó (lưu trên máy, không gửi lên mạng). */
+    recentQueries: List<String> = emptyList(),
+    onClearRecent: () -> Unit = {},
+    /** Gọi khi người dùng gõ xong và muốn tìm — dùng cho phím Search trên bàn phím. */
+    onSubmitQuery: () -> Unit = {}
 ) {
     val strings = LocalStrings.current
+
+    // Kho trong máy vẫn lọc cục bộ được, nên giữ lại: nó trả kết quả tức thì trong
+    // khi kết quả YouTube còn đang bay về. Nhưng nó chỉ là **phần phụ** — nguồn chính
+    // bây giờ là YouTube, và kết quả YouTube nằm ở mục riêng bên dưới.
     val filtered = remember(query, candidatePool) {
         if (query.isBlank()) emptyList()
         else candidatePool.filter {
@@ -896,6 +1129,8 @@ fun SearchScreen(
                 }
             },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSubmitQuery() }),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = MixtapeTokens.BgSurface,
                 unfocusedContainerColor = MixtapeTokens.BgSurface,
@@ -906,40 +1141,50 @@ fun SearchScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = MixtapeTokens.Space4, vertical = 8.dp).testTag("search_text_input")
         )
 
-        // Nguồn YouTube: tìm trực tiếp trên YouTube Music, tách khỏi kho trong máy.
+        // Hai chip lọc, không phải bốn: album và nghệ sĩ trả về dòng không có `videoId`
+        // nên bấm vào không phát được gì. Thà thiếu một chip còn hơn một chip dẫn tới
+        // danh sách mà mọi dòng đều là ngõ cụt.
         Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = MixtapeTokens.Space4, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = MixtapeTokens.Space4, vertical = 4.dp)
         ) {
-            OutlinedButton(
-                onClick = onSearchYouTube,
-                enabled = query.isNotBlank() && !isSearchingYouTube,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.testTag("search_youtube_button")
-            ) {
-                if (isSearchingYouTube) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MixtapeTokens.AccentPrimary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(strings.searchYouTubeSearching)
-                } else {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.searchYouTubeAction)
-                }
+            SearchFilter.entries.forEach { option ->
+                val selected = option == filter
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectFilter(option) },
+                    enabled = query.isNotBlank(),
+                    label = {
+                        Text(
+                            text = when (option) {
+                                SearchFilter.SONG -> strings.searchChipSongs
+                                SearchFilter.VIDEO -> strings.searchChipVideos
+                            },
+                            // `inheritColor`: `MixtapeTypography.labelSmall` mang sẵn
+                            // `color = textSecondary`, và màu đó **thắng** mọi màu chip
+                            // đặt. Bỏ màu tường minh để chip tự quyết cả bốn trạng thái
+                            // (chọn / không chọn / vô hiệu hoá / hover).
+                            style = MixtapeTypography.labelSmall.inheritColor
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MixtapeTokens.AccentPrimary,
+                        // Nhãn phải là màu sáng: `BgBase` là nền gần đen, đặt trên
+                        // AccentPrimary thì gần như không đọc được — đúng lỗi thấy
+                        // trên máy ảo ở chip "Bài hát" đang chọn.
+                        selectedLabelColor = Color.White,
+                        labelColor = MixtapeTokens.TextSecondary,
+                        disabledLabelColor = MixtapeTokens.TextSecondary.copy(alpha = 0.4f),
+                        disabledContainerColor = Color.Transparent
+                    ),
+                    modifier = Modifier.testTag("search_filter_" + option.name.lowercase())
+                )
             }
         }
 
-        if (youtubeMessage != null) {
+        if (youtubeMessage != null && !isSearchingYouTube) {
             Text(
                 text = youtubeMessage,
                 style = MixtapeTypography.labelSmall,
@@ -950,38 +1195,53 @@ fun SearchScreen(
             )
         }
 
-        if (query.isBlank()) {
-            EmptyPlaceholder(strings.searchEmptyTitle, strings.searchEmptyBody)
-        } else {
-            LazyColumn(contentPadding = PaddingValues(bottom = 80.dp), modifier = Modifier.weight(1f)) {
-                items(filtered, key = { it.id }) { track ->
-                    DownloadAwareTrackRow(
-                        track = track,
-                        downloadState = downloadState,
-                        isCurrentTrack = track.id == currentTrackId,
-                        isPlaying = isPlaying,
-                        onClick = { onPlayTrack(track) },
-                        onToggleLike = { onToggleLike(track) },
-                        onToggleDownload = { onToggleDownload(track) },
-                        onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } }
-                    )
+        when {
+            query.isBlank() && recentQueries.isNotEmpty() -> RecentSearches(
+                queries = recentQueries,
+                title = strings.searchRecentTitle,
+                clearLabel = strings.searchClearRecent,
+                onPick = onQueryChange,
+                onClear = onClearRecent
+            )
+
+            query.isBlank() -> EmptyPlaceholder(strings.searchEmptyTitle, strings.searchEmptyBody)
+
+            else -> {
+                val listState = rememberLazyListState()
+
+                // Nạp trang kế khi người dùng cuộn tới gần cuối. Ngưỡng 3 dòng để
+                // trang mới về trước khi người dùng chạm đáy — chờ tới đáy thật thì
+                // luôn có một khoảng trống nhìn thấy được.
+                //
+                // `hasMoreYouTube` chặn vòng lặp khi YouTube đã báo hết. Nhưng nó
+                // **không đủ**: một trang chỉ trả về bài trùng thì danh sách không dài
+                // thêm, "gần cuối" vẫn đúng, và màn hình gọi lại ngay khi cờ tải vừa hạ
+                // — vòng request vô hạn, cuối cùng treo main thread. Vì vậy còn một
+                // chốt theo **mốc cuối danh sách**: mỗi mốc chỉ được dùng một lần, nên
+                // muốn tải tiếp thì danh sách phải thật sự dài ra.
+                var loadedTail by remember { mutableStateOf<String?>(null) }
+                val nearEnd by remember {
+                    derivedStateOf {
+                        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        val total = listState.layoutInfo.totalItemsCount
+                        total > 0 && lastVisible >= total - 3
+                    }
+                }
+                val tailKey = youtubeResults.lastOrNull()?.id
+                LaunchedEffect(nearEnd, hasMoreYouTube, isLoadingMoreYouTube, tailKey) {
+                    if (!nearEnd || !hasMoreYouTube || isLoadingMoreYouTube) return@LaunchedEffect
+                    if (tailKey == null || tailKey == loadedTail) return@LaunchedEffect
+                    loadedTail = tailKey
+                    onLoadMoreYouTube()
                 }
 
-                if (youtubeResults.isNotEmpty()) {
-                    item(key = "youtube_header") {
-                        Text(
-                            text = strings.searchYouTubeTitle,
-                            style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MixtapeTokens.AccentPrimary,
-                            modifier = Modifier.padding(
-                                start = MixtapeTokens.Space4,
-                                end = MixtapeTokens.Space4,
-                                top = 16.dp,
-                                bottom = 4.dp
-                            )
-                        )
-                    }
-                    items(youtubeResults, key = { it.id }) { track ->
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 80.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    // Kho trong máy: khớp tức thì, không cần chờ mạng.
+                    items(filtered, key = { it.id }) { track ->
                         DownloadAwareTrackRow(
                             track = track,
                             downloadState = downloadState,
@@ -993,6 +1253,147 @@ fun SearchScreen(
                             onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } }
                         )
                     }
+
+                    if (isSearchingYouTube) {
+                        item(key = "search_loading") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MixtapeTokens.Space4, vertical = 16.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MixtapeTokens.AccentPrimary
+                                )
+                                Text(
+                                    text = strings.searchYouTubeSearching,
+                                    style = MixtapeTypography.labelSmall,
+                                    color = MixtapeTokens.TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    if (youtubeResults.isNotEmpty()) {
+                        item(key = "youtube_header") {
+                            Text(
+                                text = strings.searchYouTubeTitle,
+                                style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MixtapeTokens.AccentPrimary,
+                                modifier = Modifier.padding(
+                                    start = MixtapeTokens.Space4,
+                                    end = MixtapeTokens.Space4,
+                                    top = 16.dp,
+                                    bottom = 4.dp
+                                )
+                            )
+                        }
+                        items(youtubeResults, key = { it.id }) { track ->
+                            DownloadAwareTrackRow(
+                                track = track,
+                                downloadState = downloadState,
+                                isCurrentTrack = track.id == currentTrackId,
+                                isPlaying = isPlaying,
+                                onClick = { onPlayTrack(track) },
+                                onToggleLike = { onToggleLike(track) },
+                                onToggleDownload = { onToggleDownload(track) },
+                                onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } }
+                            )
+                        }
+
+                        // Chân danh sách: nói rõ đang tải thêm hay đã hết, thay vì
+                        // im lặng để người dùng tưởng app treo.
+                        item(key = "youtube_footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isLoadingMoreYouTube) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MixtapeTokens.AccentPrimary
+                                        )
+                                        Text(
+                                            text = strings.searchLoadingMore,
+                                            style = MixtapeTypography.labelSmall,
+                                            color = MixtapeTokens.TextSecondary
+                                        )
+                                    }
+                                } else if (!hasMoreYouTube) {
+                                    Text(
+                                        text = strings.searchAllResultsShown,
+                                        style = MixtapeTypography.labelSmall,
+                                        color = MixtapeTokens.TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Danh sách cụm từ đã tìm gần đây — bấm là điền lại vào ô search. */
+@Composable
+private fun RecentSearches(
+    queries: List<String>,
+    title: String,
+    clearLabel: String,
+    onPick: (String) -> Unit,
+    onClear: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().testTag("search_recent_block")) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = MixtapeTokens.Space4, end = MixtapeTokens.Space2, top = 8.dp)
+        ) {
+            Text(
+                text = title,
+                style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MixtapeTokens.TextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onClear, modifier = Modifier.testTag("search_clear_recent")) {
+                Text(clearLabel, style = MixtapeTypography.labelSmall, color = MixtapeTokens.AccentPrimary)
+            }
+        }
+
+        LazyColumn(contentPadding = PaddingValues(bottom = 80.dp)) {
+            items(queries, key = { it }) { text ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(text) }
+                        .padding(horizontal = MixtapeTokens.Space4, vertical = 12.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MixtapeTokens.TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = text,
+                        style = MixtapeTypography.bodyMedium,
+                        color = MixtapeTokens.TextPrimary,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -1089,8 +1490,11 @@ fun SettingsScreen(
     onSelectLanguage: (AppLanguage) -> Unit,
     onOpenProfile: () -> Unit,
     onOpenLocalMusic: () -> Unit,
+    /** Đã lưu cookie phiên YouTube hay chưa. */
+    youtubeConnected: Boolean = false,
+    onConnectYouTube: () -> Unit = {},
+    onDisconnectYouTube: () -> Unit = {},
     onResetOnboarding: () -> Unit,
-    onSignOut: (() -> Unit)? = null,
     hapticsEnabled: Boolean = true,
     onToggleHaptics: (Boolean) -> Unit = {}
 ) {
@@ -1109,10 +1513,18 @@ fun SettingsScreen(
             )
         }
 
+        // Một thẻ duy nhất cho tài khoản. Trước đây tách làm hai: thẻ hồ sơ ở trên và
+        // một thẻ "Connect YouTube" riêng ở dưới, khiến người dùng phải hiểu hai thứ
+        // khác nhau là gì. Trên thực tế đăng nhập Google trong app này **chính là**
+        // phiên YouTube — không có tài khoản onsu riêng. Gộp lại thì chỉ còn một chỗ
+        // để xem mình đang là ai và một chỗ để đăng nhập/ngắt kết nối.
         item {
-            ProfileSummaryCard(
+            AccountCard(
                 user = user,
-                onClick = onOpenProfile
+                youtubeConnected = youtubeConnected,
+                onOpenProfile = onOpenProfile,
+                onConnectYouTube = onConnectYouTube,
+                onDisconnectYouTube = onDisconnectYouTube
             )
         }
 
@@ -1265,22 +1677,130 @@ fun SettingsScreen(
             }
         }
 
-        if (user?.isLoggedIn == true && onSignOut != null) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MixtapeTokens.BgSurface),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { onSignOut() }
+        // Không còn nút "Đăng xuất Google" ở đây: nó đã nằm trong màn Hồ sơ, mở bằng
+        // cách bấm vào thẻ tài khoản ở trên. Hai nút cùng một việc ở hai màn khiến
+        // người dùng phải nghĩ xem chúng có khác nhau không.
+    }
+}
+
+/**
+ * Thẻ tài khoản duy nhất trong Settings.
+ *
+ * Gộp hồ sơ và phiên YouTube vì trong app này chúng là một: đăng nhập Google chính
+ * là đăng nhập YouTube (cookie phiên). Bản trước tách làm hai thẻ, và thẻ "Connect
+ * YouTube" lặp lại đúng thông tin vừa hiện ở thẻ trên — người dùng đọc hai lần cùng
+ * một câu mà vẫn phải đoán xem có phải làm cả hai bước không.
+ *
+ * Thông tin hiển thị: tên, email, và một dòng trạng thái. Thiếu email là lỗi thật
+ * (không phải thiếu dữ liệu để hiển thị) — hai tài khoản Google có thể cùng tên
+ * hiển thị, và khi đó người dùng không biết mình đang ở tài khoản nào.
+ */
+@Composable
+private fun AccountCard(
+    user: UserProfile?,
+    youtubeConnected: Boolean,
+    onOpenProfile: () -> Unit,
+    onConnectYouTube: () -> Unit,
+    onDisconnectYouTube: () -> Unit
+) {
+    val strings = LocalStrings.current
+    val loggedIn = user?.isLoggedIn == true
+    // Tên/email của hồ sơ khách là dữ liệu giả (`Người nghe` / `guest@mixtape.local`)
+    // — hiện nguyên văn thì người dùng tưởng mình đã có tài khoản trong app. Chỉ dùng
+    // hồ sơ khi thật sự đã đăng nhập.
+    val name = if (loggedIn) {
+        user?.displayName?.takeIf { it.isNotBlank() } ?: strings.signedInAccount
+    } else {
+        strings.guestName
+    }
+    val email = if (loggedIn) user?.email?.takeIf { it.isNotBlank() } else null
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MixtapeTokens.BgSurface),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            // Một hành động duy nhất cho mỗi trạng thái.
+            //
+            // Chưa đăng nhập: bấm cả hàng để đăng nhập, không thêm nút thứ hai —
+            // bản trước vừa ghi "Chạm để đăng nhập" vừa có nút "Kết nối YouTube"
+            // ngay dưới, mà hai thứ đó là **cùng một việc** trong app này. Người dùng
+            // phải tự đoán xem chúng có khác nhau không.
+            //
+            // Đã đăng nhập: bấm hàng để mở Hồ sơ (đổi tài khoản, đăng xuất), còn nút
+            // bên dưới để ngắt phiên YouTube — hai việc khác nhau nên tách vùng bấm.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { if (loggedIn) onOpenProfile() else onConnectYouTube() }
+                    .testTag("settings_account_card")
+            ) {
+                AccountAvatar(user = user, size = 48.dp)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = name,
+                        style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MixtapeTokens.TextPrimary,
+                        maxLines = 1
+                    )
+                    // Email thay cho câu mời đăng nhập khi đã đăng nhập; chưa có email
+                    // (YouTube không trả) thì mới rơi về trạng thái.
+                    Text(
+                        text = email ?: if (loggedIn) {
+                            strings.signedInAccount
+                        } else {
+                            strings.tapToSignIn
+                        },
+                        style = MixtapeTypography.labelSmall,
+                        color = MixtapeTokens.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MixtapeTokens.TextSecondary)
+            }
+
+            // Khi đã đăng nhập: hiện trạng thái phiên + nút đối ứng.
+            //
+            // Nút **bật lại** cũng phải có, không chỉ nút ngắt: người dùng bấm "Ngắt
+            // kết nối YouTube" xong mà không còn đường bật lại thì phải đăng xuất rồi
+            // đăng nhập lại — một hình phạt không tương xứng với một thao tác đảo ngược
+            // được.
+            if (loggedIn) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
-                        Icon(Icons.Default.Clear, contentDescription = null, tint = MixtapeTokens.StateWarn)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = strings.signOutGoogle,
-                            color = MixtapeTokens.StateWarn,
-                            style = MixtapeTypography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
+                    Text(
+                        text = if (youtubeConnected) {
+                            strings.youtubeSignInSuccess
+                        } else {
+                            strings.youtubeLoginShort
+                        },
+                        style = MixtapeTypography.labelSmall,
+                        color = if (youtubeConnected) MixtapeTokens.AccentPrimary else MixtapeTokens.TextSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (youtubeConnected) {
+                        OutlinedButton(
+                            onClick = onDisconnectYouTube,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.testTag("settings_youtube_disconnect")
+                        ) {
+                            Text(strings.youtubeSignOutAction)
+                        }
+                    } else {
+                        Button(
+                            onClick = onConnectYouTube,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.testTag("settings_youtube_connect")
+                        ) {
+                            Text(strings.youtubeConnectAction)
+                        }
                     }
                 }
             }
@@ -1323,39 +1843,6 @@ private fun SettingChoice(
 }
 
 @Composable
-private fun ProfileSummaryCard(
-    user: UserProfile?,
-    onClick: () -> Unit
-) {
-    val strings = LocalStrings.current
-    val loggedIn = user?.isLoggedIn == true
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MixtapeTokens.BgSurface),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth().clickable { onClick() }
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
-            AccountAvatar(user = user, size = 48.dp)
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (loggedIn) user?.displayName.orEmpty() else strings.guestName,
-                    style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MixtapeTokens.TextPrimary
-                )
-                Text(
-                    text = if (loggedIn) user?.email.orEmpty() else strings.tapToSignIn,
-                    style = MixtapeTypography.labelSmall,
-                    color = MixtapeTokens.TextSecondary
-                )
-            }
-            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MixtapeTokens.TextSecondary)
-        }
-    }
-}
-
-@Composable
 private fun AccountAvatar(user: UserProfile?, size: Dp) {
     val photo = user?.photoUrl
     Box(
@@ -1393,10 +1880,14 @@ fun ProfileScreen(
     user: UserProfile?,
     onBack: () -> Unit,
     onSignIn: () -> Unit,
-    onSignOut: (() -> Unit)? = null
+    onSignOut: (() -> Unit)? = null,
+    /** Đã lưu cookie phiên YouTube hay chưa — cùng một tài khoản với hồ sơ. */
+    ytConnected: Boolean = false
 ) {
     val strings = LocalStrings.current
     val loggedIn = user?.isLoggedIn == true
+    // Hồ sơ khách mang email giả (`guest@mixtape.local`); chỉ đọc khi đã đăng nhập.
+    val email = if (loggedIn) user?.email?.takeIf { it.isNotBlank() } else null
 
     Column(modifier = Modifier.fillMaxSize().testTag("screen_profile")) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
@@ -1419,8 +1910,15 @@ fun ProfileScreen(
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(4.dp))
+            // Email là thứ phân biệt hai tài khoản cùng tên hiển thị. Trước đây chỗ này
+            // luôn rỗng vì `accountIdentity()` chỉ đọc tên kênh từ YouTube Music; giờ
+            // email được lấy từ `account/account_menu` nên hiện được.
             Text(
-                text = if (loggedIn) user?.email.orEmpty() else strings.notSignedIn,
+                text = when {
+                    email != null -> email
+                    loggedIn -> strings.signedInAccount
+                    else -> strings.notSignedIn
+                },
                 style = MixtapeTypography.bodyMedium,
                 color = MixtapeTokens.TextSecondary,
                 textAlign = TextAlign.Center
@@ -1429,13 +1927,23 @@ fun ProfileScreen(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
-                    .background(MixtapeTokens.AccentPrimary.copy(alpha = 0.12f))
+                    .background(
+                        if (loggedIn && ytConnected) {
+                            MixtapeTokens.AccentPrimary.copy(alpha = 0.12f)
+                        } else {
+                            MixtapeTokens.BgRaised
+                        }
+                    )
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = if (loggedIn) strings.accountGoogle else strings.accountGuest,
+                    text = when {
+                        loggedIn && ytConnected -> strings.accountGoogle
+                        loggedIn -> strings.youtubeLoginShort
+                        else -> strings.accountGuest
+                    },
                     style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MixtapeTokens.AccentPrimary,
+                    color = if (loggedIn && ytConnected) MixtapeTokens.AccentPrimary else MixtapeTokens.TextSecondary,
                     textAlign = TextAlign.Center
                 )
             }
@@ -1475,9 +1983,12 @@ fun ProfileScreen(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("profile_sign_in")
                 ) {
-                    Icon(Icons.Default.Person, contentDescription = null, tint = Color.White)
+                    // Không đặt `tint`/`color` cho icon và nhãn: để nút tự cấp màu chữ
+                    // (trắng khi bật, mờ khi tắt). Ghi cứng `Color.White` sẽ đè luôn màu
+                    // disabled, khiến nút bị vô hiệu hoá trông như vẫn bấm được.
+                    Icon(Icons.Default.Person, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(strings.continueWithGoogle, color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(strings.continueWithGoogle, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1509,6 +2020,16 @@ fun GoogleAuthScreen(
     onGoogleSignIn: suspend () -> GoogleSignInResult = {
         GoogleSignInResult.Failed("Google Sign-In is not connected.")
     },
+    /**
+     * Đăng nhập bằng WebView khi chưa cấu hình OAuth Client ID.
+     *
+     * Hai luồng cho cùng một việc, khác nhau ở thứ thu được: OAuth trả **ID token**
+     * (có email, cần Client ID trên Google Cloud); WebView trả **cookie phiên** (có
+     * luôn quyền nghe theo tài khoản, không cần cấu hình gì). Thiếu Client ID mà chỉ
+     * có OAuth thì nút này luôn báo lỗi, nên khi đó phải rơi về cookie — người dùng
+     * vẫn đăng nhập được ngay thay vì bị chặn bởi một bước cấu hình của lập trình viên.
+     */
+    onWebViewSignIn: (() -> Unit)? = null,
     requireOtp: Boolean = true,
     otpService: OtpService? = null,
     otpConfigError: String? = null
@@ -1580,8 +2101,16 @@ fun GoogleAuthScreen(
                 // Người dùng tự đóng bảng chọn: ở lại màn hình đăng nhập, không làm gì.
                 GoogleSignInResult.Cancelled -> Unit
                 is GoogleSignInResult.Failed -> {
-                    signInError = result.message
-                    noCredential = result.noCredential
+                    // OAuth không dùng được (thiếu Client ID, hoặc máy không có tài
+                    // khoản trong Play Services) nhưng WebView thì luôn dùng được:
+                    // chuyển sang đó thay vì bắt người dùng đọc một thông báo cấu hình
+                    // mà họ không thể tự sửa.
+                    if (onWebViewSignIn != null) {
+                        onWebViewSignIn()
+                    } else {
+                        signInError = result.message
+                        noCredential = result.noCredential
+                    }
                 }
             }
             isSigningIn = false
@@ -1673,7 +2202,7 @@ fun GoogleAuthScreen(
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("auth_proceed_button")
                     ) {
-                        Text(strings.enterApp, style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                        Text(strings.enterApp, style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold).inheritColor)
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1711,17 +2240,20 @@ fun GoogleAuthScreen(
                     .semantics { contentDescription = strings.continueWithGoogle }
             ) {
                 if (isSigningIn) {
+                    // Nút đang bị vô hiệu hoá trong lúc chờ Google: vòng xoay phải lấy
+                    // màu theo trạng thái của nút, không được ghi cứng màu trắng —
+                    // ở theme sáng, nền disabled gần như trắng nên sẽ mất hút.
                     CircularProgressIndicator(
-                        color = Color.White,
+                        color = LocalContentColor.current,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text(strings.openingGoogle, style = MixtapeTypography.bodyLarge, color = Color.White)
+                    Text(strings.openingGoogle, style = MixtapeTypography.bodyLarge.inheritColor)
                 } else {
-                    Icon(Icons.Default.Person, contentDescription = null, tint = Color.White)
+                    Icon(Icons.Default.Person, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(strings.continueWithGoogle, style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                    Text(strings.continueWithGoogle, style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold).inheritColor)
                 }
             }
 
@@ -1950,14 +2482,14 @@ fun GoogleAuthScreen(
                         ) {
                             if (isVerifying) {
                                 CircularProgressIndicator(
-                                    color = Color.White,
+                                    color = LocalContentColor.current,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(strings.checking, color = Color.White)
+                                Text(strings.checking)
                             } else {
-                                Text(strings.confirmSignIn, color = Color.White)
+                                Text(strings.confirmSignIn)
                             }
                         }
                     }
@@ -1989,10 +2521,11 @@ fun CreatePlaylistDialog(onCreate: (String) -> Unit, onDismiss: () -> Unit) {
                     TextButton(onClick = onDismiss) { Text(strings.cancel, color = MixtapeTokens.TextSecondary) }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        onClick = { if (name.isNotBlank()) onCreate(name) },
+                        onClick = { onCreate(name) },
+                        enabled = name.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = MixtapeTokens.AccentPrimary)
                     ) {
-                        Text(strings.create, color = Color.White)
+                        Text(strings.create)
                     }
                 }
             }

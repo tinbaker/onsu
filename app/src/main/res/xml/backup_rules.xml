@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+   Quy tắc backup cho Android 11 trở xuống (fullBackupContent).
+   Xem https://developer.android.com/guide/topics/data/autobackup
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Thư mục WebView chứa cookie của PHIÊN GOOGLE THẬT (SID/HSID/SSID — bản đầy
+         đủ quyền lực hơn nhiều so với cookie YouTube Music mà app đã mã hoá Keystore).
+         Backup lên đám mây là bản KHÔNG MÃ HOÁ của phiên đăng nhập Google: ai có bản
+         backup là có phiên Google của người dùng. Loại trừ hẳn. -->
+    <exclude domain="root" path="app_webview" />
+    <!-- Cookie phiên YouTube của app đã được mã hoá bằng khoá Keystore; sao chép
+         ciphertext sang máy khác cũng vô dụng (khoá không rời khỏi máy gốc) — bỏ
+         qua để lần mở app trên máy mới là phiên sạch. -->
+    <exclude domain="sharedpref" path="onsu_youtube_session.xml" />
 </full-backup-content>

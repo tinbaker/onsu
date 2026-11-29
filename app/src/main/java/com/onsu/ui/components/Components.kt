@@ -105,6 +105,7 @@ import com.onsu.i18n.tasteLabel
 import com.onsu.ui.DownloadUiState
 import com.onsu.ui.theme.MixtapeTokens
 import com.onsu.ui.theme.MixtapeTypography
+import com.onsu.ui.theme.inheritColor
 
 @Composable
 fun CharacterBubble(
@@ -164,6 +165,8 @@ fun TrackRow(
     onAddToPlaylist: (() -> Unit)? = null,
     isDownloading: Boolean = false,
     downloadProgress: Float = 0f,
+    /** Thay chỗ của nhãn nguồn khi có — xem [DownloadAwareTrackRow.reason]. */
+    reason: String? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
@@ -236,20 +239,28 @@ fun TrackRow(
             Spacer(modifier = Modifier.height(2.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SourceBadge(source = track.source)
-                Spacer(modifier = Modifier.width(6.dp))
+                // Có lý do thì lý do thay chỗ nhãn nguồn: cùng một dòng, cùng chiều
+                // cao, nhưng nói được điều người dùng chưa biết thay vì lặp lại "YT".
+                // Không thêm icon riêng — màu nhấn đã đủ tách nó khỏi dòng phụ thường.
+                if (reason == null) {
+                    SourceBadge(source = track.source)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
                 Text(
                     text = when {
                         !track.isPlayable -> track.unplayableReason ?: strings.trackUnplayableFallback
                         // Bài vẫn phát được, nhưng YouTube chỉ phục vụ một phần.
                         track.streamWarning != null -> track.streamWarning
+                        reason != null -> reason
                         else -> "${track.artist} · ${track.durationFormatted}"
                     },
                     style = MixtapeTypography.labelSmall,
-                    color = if (!track.isPlayable || track.streamWarning != null) {
-                        MixtapeTokens.StateWarn
-                    } else {
-                        MixtapeTokens.TextSecondary
+                    color = when {
+                        !track.isPlayable || track.streamWarning != null -> MixtapeTokens.StateWarn
+                        // Lý do được tô màu nhấn: nó là thông tin về *gu của người dùng*,
+                        // không phải metadata của bài, và cần đọc ra ngay khi liếc.
+                        reason != null -> MixtapeTokens.AccentPrimary
+                        else -> MixtapeTokens.TextSecondary
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -340,6 +351,14 @@ fun DownloadAwareTrackRow(
     onToggleLike: () -> Unit,
     onToggleDownload: () -> Unit,
     onAddToPlaylist: (() -> Unit)? = null,
+    /**
+     * Câu giải thích vì sao bài này có mặt ("Vì bạn hay nghe Sơn Tùng").
+     *
+     * Chỉ truyền ở danh sách gợi ý. Ở đó mọi bài đều là YouTube, nên nhãn nguồn "YT"
+     * lặp lại 20 lần mà không nói thêm gì — thay nó bằng lý do là dùng đúng chỗ trống
+     * sẵn có, không phải thêm dòng và không phải tăng chiều cao hàng.
+     */
+    reason: String? = null,
     modifier: Modifier = Modifier
 ) {
     val downloaded = downloadState.isDownloaded(track.id)
@@ -353,6 +372,7 @@ fun DownloadAwareTrackRow(
         onAddToPlaylist = onAddToPlaylist,
         isDownloading = downloadState.isDownloading(track.id),
         downloadProgress = downloadState.progressOf(track.id) ?: 0f,
+        reason = reason,
         modifier = modifier
     )
 }
@@ -395,9 +415,10 @@ fun SourceBadge(source: TrackSource) {
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(
                     text = when (source) {
-                        TrackSource.JAMENDO -> "JAM"
                         TrackSource.YOUTUBE -> "YT"
-                        else -> "AUD"
+                        // Nguồn đã gỡ: chỉ còn dòng DB cũ trỏ tới chúng.
+                        TrackSource.AUDIUS, TrackSource.JAMENDO -> "—"
+                        TrackSource.LOCAL -> strings.onDeviceBadge
                     },
                     style = MixtapeTypography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                     color = MixtapeTokens.SourceOnline
@@ -608,7 +629,7 @@ fun NowPlayingSheet(
     onCreatePlaylistAndAdd: ((String) -> Unit)? = null,
     isDownloading: Boolean = false,
     downloadProgress: Float = 0f,
-    /** Jumps into Auditsu! with this exact track. Null hides the shortcut. */
+    /** Jumps into Onsu! with this exact track. Null hides the shortcut. */
     onPlayGame: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
@@ -638,7 +659,7 @@ fun NowPlayingSheet(
                 .fillMaxWidth()
                 // The sheet is taller than a short phone. Without this the Column is
                 // measured against the remaining sheet height and the last child (the
-                // Play Auditsu! button) gets squeezed to a sliver with clipped text.
+                // Play Onsu! button) gets squeezed to a sliver with clipped text.
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = MixtapeTokens.Space6)
                 .padding(bottom = 32.dp)
@@ -855,7 +876,7 @@ fun NowPlayingSheet(
                 }
             }
 
-            // "This one's nice — let me play Auditsu! with it." Straight into the
+            // "This one's nice — let me play Onsu! with it." Straight into the
             // rhythm game with the song already selected, on the difficulty step.
             if (onPlayGame != null) {
                 Spacer(modifier = Modifier.height(16.dp))
@@ -879,7 +900,7 @@ fun NowPlayingSheet(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         strings.gamePlayFromPlayer,
-                        style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold)
+                        style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold).inheritColor
                     )
                 }
             }
@@ -1018,7 +1039,7 @@ fun AddToPlaylistDialog(
                                 colors = ButtonDefaults.buttonColors(containerColor = MixtapeTokens.AccentPrimary),
                                 enabled = newPlaylistName.isNotBlank()
                             ) {
-                                Text(strings.createAndAdd, color = Color.White)
+                                Text(strings.createAndAdd)
                             }
                         }
                     }
@@ -1040,7 +1061,7 @@ fun AddToPlaylistDialog(
                                     onClick = { isCreating = true },
                                     colors = ButtonDefaults.buttonColors(containerColor = MixtapeTokens.AccentPrimary)
                                 ) {
-                                    Text(strings.createFirstPlaylistShort, color = Color.White)
+                                    Text(strings.createFirstPlaylistShort)
                                 }
                             }
                         }
@@ -1139,7 +1160,7 @@ fun DeleteBatchConfirmDialog(
                         onClick = onConfirm,
                         colors = ButtonDefaults.buttonColors(containerColor = MixtapeTokens.StateDanger)
                     ) {
-                        Text(strings.deleteForReal, style = MixtapeTypography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
+                        Text(strings.deleteForReal, style = MixtapeTypography.bodyMedium.copy(fontWeight = FontWeight.Bold).inheritColor)
                     }
                 }
             }

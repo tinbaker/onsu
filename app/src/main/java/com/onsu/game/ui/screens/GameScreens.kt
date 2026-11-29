@@ -95,6 +95,7 @@ import com.onsu.ui.components.formatTime
 import com.onsu.ui.components.rememberBottomOverscrollRefresh
 import com.onsu.ui.theme.MixtapeTokens
 import com.onsu.ui.theme.MixtapeTypography
+import com.onsu.ui.theme.inheritColor
 
 /** Source filter for the game's song picker: exactly two categories, no "All". */
 private enum class GameSongFilter { ONLINE, DEVICE }
@@ -172,7 +173,7 @@ fun GameSetupScreen(
     Column(modifier = modifier.fillMaxSize().padding(MixtapeTokens.Space4)) {
         // Discover-style header: search affordance is just a small icon on the LEFT,
         // never a permanently visible search bar. The title comes from strings
-        // (currently "Auditsu!").
+        // (currently "Onsu!").
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
@@ -536,7 +537,13 @@ private fun GameDifficultyPicker(
             enabled = picked && song != null,
             modifier = Modifier.fillMaxWidth().height(56.dp).testTag("game_start_button")
         ) {
-            Text(strings.gameStart, style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold))
+            // `inheritColor` để nút tự quyết màu chữ: khi chưa chọn bài, nút bị vô hiệu
+            // hoá và phải mờ đi. Màu ghi sẵn trong style sẽ đè cả màu disabled, khiến
+            // nút trông như vẫn bấm được.
+            Text(
+                strings.gameStart,
+                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.Bold).inheritColor
+            )
         }
     }
 }
@@ -791,7 +798,7 @@ fun GamePlayScreen(
                     )
                 }
                 TextButton(onClick = { if (!paused) pauseGame() }) {
-                    Text(strings.pause, style = MixtapeTypography.labelSmall)
+                    Text(strings.pause, style = MixtapeTypography.labelSmall.inheritColor)
                 }
                 TextButton(onClick = { currentOnQuitRequest() }) {
                     Text(
@@ -1228,7 +1235,7 @@ fun GameQuitDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
                             containerColor = MixtapeTokens.StateDanger
                         )
                     ) {
-                        Text(strings.gameQuit, color = Color.White)
+                        Text(strings.gameQuit)
                     }
                 }
             }

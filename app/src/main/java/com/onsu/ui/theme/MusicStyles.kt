@@ -181,6 +181,22 @@ val MixtapeTypography: Typography
     @Composable @ReadOnlyComposable
     get() = if (LocalMixtapePalette.current.isDark) DarkTypography else LightTypography
 
+/**
+ * Bỏ màu ghi sẵn trong style để `LocalContentColor` của component cha quyết định.
+ *
+ * Mọi style trong [MixtapeTypography] đều ghi cứng `color`, mà màu nằm trong
+ * `TextStyle` lại **thắng** `LocalContentColor` (`Text` chỉ rơi về màu ambient khi
+ * `style.color` là `Color.Unspecified`). Hệ quả: nhãn của `Button`, `TextButton`,
+ * `OutlinedButton`, `FilterChip`, `NavigationBarItem`… không đổi màu theo trạng thái
+ * nữa mà luôn giữ màu xám của style.
+ *
+ * Đã gặp đúng lỗi này bốn lần: chip lọc ở màn Search, chip thể loại lúc onboarding,
+ * nhãn tab đang chọn ở thanh dưới (icon sáng mà chữ vẫn xám), và nhãn nút.
+ *
+ * Dùng: `style = MixtapeTypography.labelSmall.inheritColor`.
+ */
+val TextStyle.inheritColor: TextStyle get() = copy(color = Color.Unspecified)
+
 val MixtapeShapes = Shapes(
     small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp),

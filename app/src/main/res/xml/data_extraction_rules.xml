@@ -1,19 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+   Quy tắc trích xuất dữ liệu cho Android 12+ (cloud backup + chuyển máy).
+   Xem https://developer.android.com/about/versions/12/backup-restore#xml-changes
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <!-- Phiên Google thật trong WebView KHÔNG được lên đám mây — xem backup_rules.xml -->
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="sharedpref" path="onsu_youtube_session.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <!-- Chuyển máy cục bộ cũng vậy: cookie đi kèm máy là đủ, không sao chép -->
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="sharedpref" path="onsu_youtube_session.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

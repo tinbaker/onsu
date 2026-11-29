@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -53,6 +54,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +78,8 @@ import com.onsu.data.models.Track
 import com.onsu.data.models.TrackSource
 import com.onsu.data.models.UserProfile
 import com.onsu.data.network.NetworkMonitor
+import com.onsu.data.auth.YouTubeCredentialStore
+import com.onsu.data.remote.YouTubeMusicSource
 import com.onsu.data.repository.MusicRepository
 import com.onsu.data.scanner.LocalMusicScanner
 import com.onsu.game.GameSongPool
@@ -108,6 +112,7 @@ import com.onsu.ui.screens.OnboardingSeedsScreen
 import com.onsu.ui.screens.PlaylistDetailScreen
 import com.onsu.ui.screens.ProfileScreen
 import com.onsu.ui.screens.SearchScreen
+import com.onsu.ui.screens.YouTubeLoginScreen
 import com.onsu.ui.screens.SettingsScreen
 import com.onsu.ui.theme.AppThemeMode
 import com.onsu.ui.theme.MixtapeTheme
@@ -118,8 +123,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class AppScreen {
     ONBOARDING_SEEDS,
@@ -131,12 +138,21 @@ enum class AppScreen {
     LOCAL_MUSIC,
     SETTINGS,
     PROFILE,
+    YOUTUBE_LOGIN,
     AUTH,
     GAME_SETUP,
     GAME_LOADING,
     GAME_PLAY,
     GAME_RESULTS
 }
+
+/**
+ * Chờ bao lâu sau phím cuối cùng mới thật sự gọi YouTube.
+ *
+ * 400 ms là mức cân bằng: ngắn hơn thì gõ nhanh vẫn bắn ra 2–3 request cho cùng một
+ * từ, dài hơn thì người dùng thấy ô search "đứng" sau khi ngừng gõ.
+ */
+private const val SEARCH_DEBOUNCE_MS = 400L
 
 class MainActivity : ComponentActivity() {
     /**
@@ -195,6 +211,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Nhãn của một tab trên thanh điều hướng dưới.
+ *
+ * Màu phải truyền **tường minh** vào `Text`. `NavigationBarItem` đặt màu chữ qua
+ * `LocalContentColor`, nhưng `MixtapeTypography.labelSmall` đã ghi cứng
+ * `color = textSecondary`, và màu trong `TextStyle` thắng màu ambient — nên tab
+ * đang chọn chỉ sáng mỗi icon, còn chữ vẫn xám.
+ *
+ * Cặp màu ở đây khớp đúng `selectedTextColor` / `unselectedTextColor` trong
+ * `NavigationBarItemDefaults.colors(...)` của từng tab.
+ */
+@Composable
+private fun NavBarLabel(text: String, selected: Boolean) {
+    Text(
+        text = text,
+        style = MixtapeTypography.labelSmall,
+        color = if (selected) MixtapeTokens.AccentPrimary else MixtapeTokens.TextSecondary
+    )
+}
+
 @Composable
 fun MainAppHost(
     appScope: CoroutineScope,
@@ -209,15 +245,83 @@ fun MainAppHost(
     val scope = rememberCoroutineScope()
     val strings = LocalStrings.current
 
+    // Cùng một file SharedPreferences với Activity, nhưng đọc qua instance riêng:
+    // Activity không truyền field của nó vào composition được. Đọc đúng một lần
+    // lúc mở màn hình là đủ, vì danh sách gần đây chỉ đổi khi chính màn hình này ghi.
+    val preferences = remember { AppPreferences(context.applicationContext) }
+
     val repository = remember { MusicRepository(context.applicationContext) }
     val queueManager = remember { QueueManager() }
+    // Phiên YouTube: cookie đã đăng nhập được mã hoá bằng khoá trong Android Keystore.
+    val credentialStore = remember { YouTubeCredentialStore(context.applicationContext) }
+    var isYouTubeConnected by remember { mutableStateOf(false) }
+
+    // Cookie Google xoay vòng khoảng mỗi giờ (__Secure-1PSIDTS/3PSIDTS); tầng mạng
+    // hấp thu Set-Cookie rồi gọi lại đây để phiên lưu trên máy không bị lạc hậu.
+    // Gắn ngay lúc dựng màn hình, trước cả khi nạp cookie cũ.
+    LaunchedEffect(credentialStore) {
+        YouTubeMusicSource.onCookieRotated = { rotated ->
+            credentialStore.saveCookie(rotated)
+        }
+    }
+
+    /**
+     * Danh tính đọc từ YouTube cho phiên đang mở.
+     *
+     * Cần giữ riêng ngoài hồ sơ trong Room: hồ sơ lưu lúc đăng nhập có thể đã thiếu
+     * email (bản cũ chỉ đọc tên kênh), và người dùng đã đăng nhập từ trước thì không
+     * quay lại màn đăng nhập nữa. Đọc lại một lần lúc mở app sẽ lấp được chỗ trống đó
+     * mà không phải bắt đăng nhập lại.
+     */
+    var youtubeIdentity by remember { mutableStateOf<YouTubeMusicSource.AccountIdentity?>(null) }
+
+    /**
+     * Nạp phiên YouTube đã lưu vào tầng mạng, một lần lúc mở app.
+     *
+     * Đọc từ Keystore là việc IO (giải mã), nên phải ra khỏi main thread. Làm trước
+     * khi dựng pool gợi ý là quan trọng: nếu nạp sau, trang đầu tiên của Discover sẽ
+     * được xếp hạng bằng phiên ẩn danh và người dùng thấy "app không nhớ gu mình" cho
+     * tới lần làm mới thứ hai.
+     */
+    LaunchedEffect(Unit) {
+        val cookie = withContext(Dispatchers.IO) { credentialStore.loadCookie() }
+        if (cookie != null) {
+            YouTubeMusicSource.setAuthCookie(cookie)
+            isYouTubeConnected = true
+            // Đọc lại danh tính một lần: hồ sơ cũ có thể thiếu email/ảnh, và đây là
+            // chỗ duy nhất biết chắc cookie còn hiệu lực.
+            youtubeIdentity = runCatching { YouTubeMusicSource.accountIdentity() }.getOrNull()
+        }
+    }
     // Bài YouTube lúc tìm kiếm chưa có URL phát (URL đó chỉ lấy được từ
     // /player và sống chừng 6 giờ), nên player cần resolver để lấy URL thật
     // trước khi đưa bài vào queue.
     val playerConnection = remember {
-        PlayerConnection(context, queueManager, scope) { track ->
-            repository.prepareForPlayback(track)
-        }
+        PlayerConnection(
+            context = context,
+            queueManager = queueManager,
+            // `appScope` chứ không `scope`: resolve URL là việc phải tiếp tục cả khi
+            // Activity bị huỷ khi đang phát nền — mất scope là mất khả năng chuyển
+            // bài trong nền. Các chỗ chạm player đều bọc `Dispatchers.Main` riêng.
+            scope = appScope,
+            trackResolver = { track -> repository.prepareForPlayback(track) },
+            // Lưu lần nghe xuống đĩa để gu không mất khi tắt app. Dùng `appScope`
+            // (sống ngoài vòng đời composition) chứ không `scope`: đóng app ngay sau
+            // khi chuyển bài không được làm mất dòng vừa ghi.
+            onPlayRecorded = { track, ratio ->
+                appScope.launch {
+                    runCatching {
+                        repository.recordPlayEvent(
+                            track = track,
+                            completionRatio = ratio,
+                            liked = queueManager.likedTrackIds.contains(track.id)
+                        )
+                    }.onFailure {
+                        Log.w("OnsuTaste", "Cannot record the play event", it)
+                    }
+                }
+            }
+        )
     }
 
     // Xác thực thật: Credential Manager cho Google, dịch vụ ngoài cho mã 6 số.
@@ -229,14 +333,43 @@ fun MainAppHost(
         if (AuthConfig.requireOtp) OtpServices.create() else OtpServiceSetup(null, null)
     }
 
-    var currentScreen by remember { mutableStateOf(AppScreen.AUTH) }
+    // `rememberSaveable` cho ba giá trị sống qua xoay máy / process death: xoay máy
+    // giữa lúc đang ở Search mà mất cả màn hình + câu tìm là mất trắng công gõ của
+    // người dùng. Các trạng thái còn lại khó saveable (Playlist, List<Track>) và có
+    // đường khôi phục riêng (queue từ session, library từ Room) nên để `remember`.
+    var currentScreen by rememberSaveable { mutableStateOf(AppScreen.AUTH) }
     var selectedPlaylistDetail by remember { mutableStateOf<Playlist?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    // Nguồn YouTube: tìm kiếm theo yêu cầu của người dùng, tách khỏi kho gợi ý.
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    // Nguồn YouTube: tìm kiếm tự động khi gõ (không còn nút bấm tay), tách khỏi kho gợi ý.
     var youtubeResults by remember { mutableStateOf<List<Track>>(emptyList()) }
     var isSearchingYouTube by remember { mutableStateOf(false) }
     var youtubeMessage by remember { mutableStateOf<String?>(null) }
+    var searchFilter by rememberSaveable { mutableStateOf(YouTubeMusicSource.SearchFilter.SONG) }
+    // Phân trang: YouTube trả 20 dòng/trang. `continuation` là con trỏ tới trang kế;
+    // `null` nghĩa là đã hết kết quả (hoặc chưa tìm).
+    var searchContinuation by remember { mutableStateOf<String?>(null) }
+    var isLoadingMoreSearch by remember { mutableStateOf(false) }
+    var recentSearches by remember { mutableStateOf<List<String>>(emptyList()) }
     var isNowPlayingOpen by remember { mutableStateOf(false) }
+
+    /**
+     * Màn đăng nhập đang mở WebView vì người dùng bấm "Continue with Google".
+     *
+     * Khác với bấm "Connect YouTube" trong Settings: lần này đăng nhập xong phải vào
+     * thẳng app (bỏ qua màn AUTH), vì người dùng đang ở bước đầu của onboarding chứ
+     * không phải đang cấu hình.
+     */
+    var signInViaWebView by remember { mutableStateOf(false) }
+
+    /**
+     * Người dùng đang trong onboarding vì bấm "Làm lại Onboarding" từ Settings.
+     *
+     * Cùng một màn onboarding có hai lối vào với hai lối back khác nhau: lần đầu
+     * (chưa có tài khoản) back phải về màn đăng nhập, còn "làm lại" thì người dùng
+     * đã đăng nhập sẵn — back về AUTH là đổ ngược họ vào trang đăng nhập Google
+     * giữa lúc cấu hình. True thì Back từ onboarding về Settings.
+     */
+    var isOnboardingRedo by remember { mutableStateOf(false) }
 
     var selectedSeedGenres by remember { mutableStateOf(setOf<String>()) }
     var localMusicList by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -259,6 +392,8 @@ fun MainAppHost(
 
     val activeQueue by queueManager.queueState.collectAsState()
     val activeStyle by queueManager.activeStyle.collectAsState()
+    // Vì sao từng bài có mặt trong gợi ý — hiện ở dòng phụ của danh sách Discover.
+    val recommendationReasons by queueManager.reasons.collectAsState()
     val isPlaying by playerConnection.isPlaying.collectAsState()
     val currentPositionMs by playerConnection.currentPositionMs.collectAsState()
     val durationMs by playerConnection.durationMs.collectAsState()
@@ -268,6 +403,27 @@ fun MainAppHost(
     val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
     val playlists by repository.playlistsFlow.collectAsState(initial = emptyList())
     val currentUser by repository.userProfileFlow.collectAsState(initial = UserProfile())
+
+    /**
+     * Hồ sơ hiển thị: hồ sơ trong Room, bù bằng danh tính vừa đọc từ YouTube.
+     *
+     * Vì sao cần bù: bản trước lưu hồ sơ với email rỗng (nó chỉ đọc tên kênh). Người
+     * dùng đã đăng nhập từ trước sẽ không quay lại màn đăng nhập để sửa, nên nếu chỉ
+     * đọc Room thì thẻ tài khoản vẫn trống email vĩnh viễn. Ưu tiên dữ liệu mới nhất:
+     * email/ảnh lấy từ [youtubeIdentity] khi có, còn lại giữ nguyên hồ sơ.
+     */
+    val displayUser = remember(currentUser, youtubeIdentity) {
+        val profile = currentUser ?: UserProfile()
+        if (!profile.isLoggedIn || youtubeIdentity == null) {
+            profile
+        } else {
+            profile.copy(
+                displayName = youtubeIdentity?.name?.takeIf { it.isNotBlank() } ?: profile.displayName,
+                email = youtubeIdentity?.email?.takeIf { it.isNotBlank() } ?: profile.email,
+                photoUrl = youtubeIdentity?.photoUrl ?: profile.photoUrl
+            )
+        }
+    }
 
     // Tải nhạc: danh sách bài đã có trên máy + tiến độ các bài đang tải.
     // Bộ đếm tiến độ nằm ngoài danh sách tải vì nó thay đổi liên tục trong lúc tải.
@@ -430,35 +586,126 @@ fun MainAppHost(
     }
 
     /**
-     * Tìm bài trên YouTube.
+     * Tìm bài trên YouTube — tự động, không cần nút bấm.
      *
-     * YouTube là nguồn **tìm kiếm theo yêu cầu**, không phải nguồn gợi ý: người
-     * dùng gõ từ khoá rồi bấm nút, kho gợi ý vẫn thuộc về Audius.
+     * Trước đây phải bấm "Tìm trên YouTube" sau khi gõ, vì mỗi lần gõ đều tốn một
+     * request và không ai muốn gõ "s" rồi "sơ" rồi "sơn" đều là một lần tìm. Cách
+     * đúng là debounce: đợi người dùng dừng gõ 400 ms rồi mới tìm **một lần**.
+     *
+     * `searchQuery` là khoá của effect nên lần gõ sau tự huỷ lần tìm đang bay —
+     * không có chuyện kết quả của "sơn" đè lên kết quả của "sơn tùng".
      */
-    fun searchYouTube() {
+    LaunchedEffect(searchQuery, searchFilter) {
         val query = searchQuery.trim()
-        if (query.isBlank() || isSearchingYouTube) return
+        if (query.isBlank()) {
+            youtubeResults = emptyList()
+            youtubeMessage = null
+            isSearchingYouTube = false
+            searchContinuation = null
+            isLoadingMoreSearch = false
+            return@LaunchedEffect
+        }
         isSearchingYouTube = true
         youtubeMessage = null
+        // Đổi từ khoá hoặc đổi chip lọc là một lần tìm mới: con trỏ trang cũ không
+        // còn dùng được cho tập kết quả khác.
+        searchContinuation = null
+        delay(SEARCH_DEBOUNCE_MS)
+        val page = try {
+            repository.searchYouTubePage(query, searchFilter)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("MainActivity", "YouTube search failed", error)
+            null
+        }
+        isSearchingYouTube = false
+        if (page == null) {
+            youtubeResults = emptyList()
+            searchContinuation = null
+            youtubeMessage = strings.searchYouTubeFailed
+        } else {
+            // Lọc trùng ngay tại đây: trang đầu của YouTube có thể trả MỘT videoId ở
+            // cả card "Top result" lẫn shelf Songs (gõ đúng tên bài là gặp), mà
+            // LazyColumn dùng id làm key — trùng key là crash ngay tại màn search.
+            youtubeResults = page.tracks.distinctBy { it.id }
+            searchContinuation = page.continuation
+            // Tìm THÀNH CÔNG nhưng không có kết quả là chuyện thường (gõ sai chính
+            // tả), không phải lỗi mạng — báo đúng nghĩa, không dọa người dùng.
+            youtubeMessage = if (page.tracks.isEmpty()) strings.searchYouTubeEmpty else null
+        }
+    }
+
+    /**
+     * Nạp thêm một trang kết quả tìm kiếm.
+     *
+     * Bảo vệ bằng ba điều kiện: đang không tải (tránh hai request cho cùng một
+     * trang), còn token (YouTube đã báo hết), và câu tìm không rỗng.
+     */
+    fun loadMoreSearchResults() {
+        val token = searchContinuation ?: return
+        if (isLoadingMoreSearch || isSearchingYouTube) return
+        val query = searchQuery.trim()
+        if (query.isBlank()) return
+        // Chốt cả bộ lọc: load-more là launch độc lập, đổi chip Songs/Videos KHÔNG
+        // huỷ nó. Không chốt thì trang cũ của Songs về sau trang đầu của Videos —
+        // bài Songs lẫn vào kết quả Videos và continuation bị ghi đè bằng token của
+        // lọc cũ, kéo trang sau ra toàn kết quả sai lọc.
+        val filter = searchFilter
+
+        isLoadingMoreSearch = true
         scope.launch {
-            val results = try {
-                repository.searchYouTube(query)
+            val page = try {
+                repository.searchYouTubePage(query, filter, continuation = token)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Log.w("MainActivity", "YouTube search failed", error)
+                Log.w("MainActivity", "YouTube search page failed", error)
                 null
             }
-            isSearchingYouTube = false
-            if (results == null) {
-                youtubeResults = emptyList()
-                youtubeMessage = strings.searchYouTubeFailed
-            } else {
-                youtubeResults = results
-                youtubeMessage = if (results.isEmpty()) strings.searchYouTubeEmpty else null
+            isLoadingMoreSearch = false
+            // Không nối trang nếu người dùng đã đổi câu tìm HOẶC chip lọc trong lúc
+            // chờ: kết quả của tổ hợp cũ sẽ nằm lẫn trong danh sách của tổ hợp mới.
+            if (searchQuery.trim() != query || searchFilter != filter) return@launch
+            val existing = youtubeResults.mapTo(HashSet()) { it.id }
+            val fresh = page?.tracks.orEmpty().filter { it.id !in existing }
+            if (fresh.isNotEmpty()) {
+                // Lọc trùng theo id: các trang của YouTube có thể lặp lại một bài,
+                // và LazyColumn dùng id làm key nên trùng key sẽ crash.
+                youtubeResults = youtubeResults + fresh
             }
+            // Trang không mang về bài mới thì **dừng hẳn**, không chỉ giữ token cũ.
+            //
+            // Đây là chỗ từng gây ANR: khi trang chỉ trả về bài đã có, danh sách không
+            // dài thêm nên điều kiện "đã gần cuối" vẫn đúng; cờ `isLoadingMore` vừa hạ
+            // xuống là effect trong màn hình gọi lại ngay — thành vòng request vô hạn,
+            // mỗi vòng thêm một lần dựng lại danh sách và cuối cùng treo main thread.
+            searchContinuation = if (fresh.isEmpty()) null else page?.continuation
         }
     }
+
+    /** Ghi nhận cụm từ người dùng thực sự chọn, để lần sau bấm lại được. */
+    fun rememberSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        preferences.rememberSearch(trimmed)
+        recentSearches = preferences.recentSearches
+    }
+
+    /**
+     * Mã của lần tải đang chạy cho mỗi bài.
+     *
+     * **Vì sao cần:** callback tiến độ chạy trên luồng IO và đẩy cập nhật về main
+     * bằng `scope.launch`, nên lần báo cuối (`onProgress(1f)`) thường **xếp sau**
+     * dòng dọn `downloadProgress`. Không có mã này, cập nhật đó chạy lại sau khi đã
+     * dọn và **thêm lại** khoá vào map: vòng tiến độ quay mãi ở 100%, nút tải bị khoá
+     * vì `isDownloading` vẫn đúng, và người dùng không xoá hay tải lại được — đúng
+     * hiện tượng "tải xong mà icon vẫn quay".
+     *
+     * So sánh theo **danh tính** (`===`) chứ không theo id: lần tải thứ hai cho cùng
+     * một bài phải có mã khác, để callback sót lại của lần một không ghi đè lần hai.
+     */
+    val downloadTokens = remember { mutableMapOf<String, Any>() }
 
     /**
      * Nút tải xuống là công tắc hai chiều: chưa có thì tải về, đã có thì xoá bản tải.
@@ -483,12 +730,23 @@ fun MainAppHost(
             return
         }
 
+        val token = Any()
+        downloadTokens[track.id] = token
         downloadProgress = downloadProgress + (track.id to 0f)
         scope.launch {
             val outcome = repository.downloadTrack(track) { value ->
                 // Callback chạy trên luồng IO; đẩy cập nhật tiến độ về main thread.
-                scope.launch { downloadProgress = downloadProgress + (track.id to value) }
+                // Bỏ qua nếu đây là báo cáo của một lần tải đã kết thúc (hoặc bị thay
+                // bằng lần tải mới) — xem ghi chú ở [downloadTokens].
+                scope.launch {
+                    if (downloadTokens[track.id] === token) {
+                        downloadProgress = downloadProgress + (track.id to value)
+                    }
+                }
             }
+            // Dọn theo đúng thứ tự: bỏ mã trước, rồi mới xoá tiến độ. Làm ngược lại
+            // thì một báo cáo đang xếp hàng vẫn thấy mã còn hiệu lực và ghi lại khoá.
+            downloadTokens.remove(track.id)
             downloadProgress = downloadProgress - track.id
             toastMessage = when (outcome) {
                 is DownloadOutcome.Success -> {
@@ -502,6 +760,10 @@ fun MainAppHost(
     }
 
     fun proceedAfterAuth() {
+        // Đánh dấu đã qua màn đăng nhập để lần mở sau không hỏi lại. Đặt ở đây (chứ
+        // không phải lúc lưu hồ sơ) vì chế độ khách đi qua đúng hàm này mà không ghi
+        // hồ sơ nào.
+        preferences.hasEnteredApp = true
         if (selectedSeedGenres.isNotEmpty()) {
             currentScreen = AppScreen.MAIN
         } else {
@@ -517,10 +779,12 @@ fun MainAppHost(
      * theo hành vi của người trước dù DB đã đúng.
      */
     fun resetAccountSessionState() {
+        // `clearQueue()` giờ xoá luôn gu đã học + seed + pool ứng viên (RAM của
+        // QueueManager), còn pool online đã cache ở repository là một slot riêng —
+        // cũng phải vứt: đó là ảnh chụp catalog theo gu của người CŨ, giữ lại là
+        // chủ mới nhận đúng gợi ý của chủ cũ ngay lần mở đầu.
+        repository.invalidateRemotePool()
         queueManager.likedTrackIds.clear()
-        queueManager.completedTrackIds.clear()
-        queueManager.skippedTrackIds.clear()
-        queueManager.playHistoryTimestamps.clear()
         queueManager.clearQueue()
         playerConnection.stopAndClear()
         selectedPlaylistDetail = null
@@ -534,10 +798,15 @@ fun MainAppHost(
      * người đăng nhập trước.
      */
     fun applyAccountChange() {
+        // Vào app bằng tài khoản khác (hoặc Khách): cũng là "đã qua màn đăng nhập".
+        preferences.hasEnteredApp = true
         resetAccountSessionState()
         scope.launch {
             val seeds = repository.getTasteSeeds()
             selectedSeedGenres = seeds.second
+            // Pool phải được dựng bằng gu của tài khoản này, nên nạp gu vào bộ nhớ
+            // repository trước khi lấy pool.
+            repository.primeSeedGenres()
 
             val pool = queueManager.candidatePool.ifEmpty { repository.loadRecommendationPool() }
             queueManager.updateCandidatePool(pool)
@@ -663,6 +932,151 @@ fun MainAppHost(
     }
 
     /**
+     * Lưu cookie vừa lấy được từ WebView và bật phiên tài khoản.
+     *
+     * Cookie chỉ được lưu khi thật sự có `SAPISID`/`SID`: một chuỗi cookie ẩn danh
+     * không làm gợi ý tốt hơn mà lại khiến người dùng tưởng đã đăng nhập.
+     *
+     * Đăng nhập bằng cookie là **một** tài khoản Google, nên hồ sơ trong Room cũng
+     * được cập nhật theo — nếu không, màn Cài đặt vẫn hiện "Khách" dù đã có phiên
+     * YouTube, và hai chỗ trong app nói hai chuyện khác nhau.
+     *
+     * **Thứ tự có chủ ý:** đọc danh tính và lưu hồ sơ xong mới đổi màn hình. Bản
+     * trước gọi `proceedAfterAuth()` ngay, trong khi hồ sơ còn đang được ghi ở một
+     * coroutine khác — nếu tiến trình bị dừng đúng lúc đó, lần mở app kế tiếp thấy
+     * "chưa đăng nhập" dù cookie đã có, và người dùng bị đưa về màn đăng nhập lần nữa.
+     */
+    fun connectYouTube(cookie: String) {
+        val signingIn = signInViaWebView
+        when {
+            cookie.isBlank() -> {
+                toastMessage = strings.youtubeSignInNoCookie
+                return
+            }
+            !credentialStore.saveCookie(cookie) -> {
+                toastMessage = strings.youtubeSignInFailed
+                return
+            }
+        }
+
+        YouTubeMusicSource.setAuthCookie(cookie)
+        isYouTubeConnected = true
+        toastMessage = strings.youtubeSignInSuccess
+
+        scope.launch {
+            // Danh tính đọc từ YouTube chứ không hỏi người dùng: đây là tài khoản
+            // Google thật đang mở trong WebView. `accountIdentity` trả cả tên, email
+            // và ảnh — thiếu email thì hai tài khoản cùng tên không phân biệt được.
+            val identity = runCatching { YouTubeMusicSource.accountIdentity() }.getOrNull()
+            youtubeIdentity = identity
+            identity?.name?.takeIf { it.isNotBlank() }?.let { credentialStore.displayName = it }
+
+            // Luôn ghi hồ sơ, không chỉ khi đăng nhập từ màn AUTH. Kết nối YouTube từ
+            // Settings cũng là "đã có tài khoản": không ghi thì thẻ tài khoản vẫn hiện
+            // "Khách" trong khi dòng dưới nói "Đã đăng nhập YouTube" — hai câu trái
+            // nhau trên cùng một thẻ, và người dùng không thấy tên/email của chính mình
+            // dù vừa đăng nhập xong.
+            //
+            // Không đọc được danh tính (YouTube đổi bố cục) thì vẫn phải có một tên
+            // trung tính — không được lấy nhãn của nút bấm ("Use guest mode") làm tên.
+            val display = identity?.name?.takeIf { it.isNotBlank() }
+                ?: strings.signedInAccount
+
+            // Định danh chủ sở hữu phải **bền vững**, không lấy theo tên hiển thị:
+            // hai tài khoản khác nhau có thể trùng tên kênh (thư viện của họ bị trộn
+            // lẫn vào nhau), và kênh đổi tên là thư viện cũ "mất tích" âm thầm. Email
+            // là định danh ổn định nhất mà `accountIdentity` cung cấp; không có email
+            // mới lùi theo tên kênh.
+            val identityOwnerId = identity?.email?.takeIf(String::isNotBlank)
+                ?.let { "google_" + it.lowercase().trim() }
+                ?: identity?.name?.takeIf(String::isNotBlank)
+                    ?.let { "google_" + it.lowercase().replace(" ", "_") }
+
+            // Giữ nguyên chủ sở hữu khi đang là khách kết nối từ Settings: đổi id sẽ
+            // đổi luôn `ownerId` của thư viện, và người dùng mất sạch bài thích /
+            // playlist ngay trước mắt sau khi bấm "đăng nhập" — trong khi họ chỉ muốn
+            // gợi ý tốt hơn. Cũng giữ nguyên khi KHÔNG đọc được danh tính: đoán một
+            // id từ chuỗi dự phòng là cách trộn dữ liệu của những người không liên quan.
+            val previousOwnerId = repository.currentOwnerIdForProfile()
+            val ownerId = when {
+                !signingIn || identityOwnerId == null -> previousOwnerId
+                else -> identityOwnerId
+            }
+
+            authManager.saveProfile(
+                UserProfile(
+                    id = ownerId,
+                    email = identity?.email.orEmpty(),
+                    displayName = display,
+                    photoUrl = identity?.photoUrl,
+                    isLoggedIn = true,
+                    isGuest = false
+                )
+            )
+
+            // Đăng nhập từ màn AUTH mà owner thật sự đổi (guest → tài khoản) thì phải
+            // dọn sạch trạng thái RAM + hàng đợi của chủ cũ TRƯỚC khi nạp dữ liệu của
+            // chủ mới: like trong RAM, gu đã học, queue đang phát, pool online đã
+            // cache. Hai đường đăng nhập còn lại đều đi qua
+            // `resetAccountSessionState()` — bỏ bước này là guest vừa đăng nhập kế
+            // thừa nguyên trạng thái của guest.
+            if (signingIn && identityOwnerId != null && previousOwnerId != ownerId) {
+                resetAccountSessionState()
+                // `selectedSeedGenres` vẫn là gu của chủ cũ sau reset. Nạp lại seed
+                // của chủ mới ngay: chủ mới chưa chọn gu thì proceedAfterAuth phải
+                // đưa vào onboarding (seed rỗng), không phải dựng queue bằng gu cũ.
+                val seeds = repository.getTasteSeeds()
+                selectedSeedGenres = seeds.second
+                repository.primeSeedGenres()
+            }
+
+            // Nạp lịch sử của tài khoản vừa kết nối rồi mới làm mới gợi ý: làm mới
+            // trước sẽ dựng pool bằng gu cũ, và người dùng vừa đăng nhập xong lại
+            // thấy đúng những gì mình đã thấy trước đó.
+            runCatching {
+                queueManager.seedFromAccountHistory(repository.loadAccountHistory())
+            }.onFailure {
+                Log.w("OnsuTaste", "Cannot seed from the account history", it)
+            }
+            reloadRecommendations()
+
+            // Bấm từ màn AUTH thì phải đi tiếp vào app (hoặc onboarding), không quay
+            // về Settings — người dùng chưa từng ở đó. Đổi màn ở đây, sau khi hồ sơ
+            // đã nằm trong Room, để lần khôi phục sau đọc được đúng trạng thái.
+            if (signingIn) {
+                signInViaWebView = false
+                proceedAfterAuth()
+            }
+        }
+
+        // Kết nối từ Settings thì phải quay lại Settings ngay: người dùng mở màn này
+        // từ một nút bấm, không phải từ luồng onboarding. Việc đọc danh tính chạy tiếp
+        // ở trên và tự cập nhật thẻ tài khoản khi xong.
+        if (!signingIn) currentScreen = AppScreen.SETTINGS
+    }
+
+    /**
+     * Ngắt kết nối: xoá cookie trên máy và quay lại phiên ẩn danh.
+     *
+     * @param notify false khi việc này là **hệ quả** của một thao tác khác (đăng xuất,
+     *   vào chế độ khách). Bật thông báo ở đó sẽ hiện "Đã ngắt kết nối YouTube" ngay
+     *   sau "Đã đăng xuất" — hai câu cho một việc, và câu thứ hai nghe như lỗi.
+     */
+    fun disconnectYouTube(notify: Boolean = true) {
+        // Thứ tự bắt buộc: gỡ cookie khỏi tầng mạng TRƯỚC khi xoá kho lưu. Cơ chế
+        // hấp-thu-cookie-xoay-vòng chốt bằng so sánh với `authCookie` lúc gửi request
+        // — nếu vẫn thấy cookie cũ thì response đang bay về sau lệnh đăng xuất được
+        // phép ghi lại, và `saveCookie` HỒI SINH đúng cookie vừa bị xoá (lần mở app
+        // sau lại báo "đã kết nối YouTube" với tài khoản vừa đăng xuất).
+        YouTubeMusicSource.setAuthCookie(null)
+        credentialStore.clear()
+        isYouTubeConnected = false
+        youtubeIdentity = null
+        reloadRecommendations()
+        if (notify) toastMessage = strings.youtubeSignOutAction
+    }
+
+    /**
      * Pull-to-refresh inside the game song picker. Same gesture as Discover, but
      * deliberately narrower: it only refetches the online catalog and republishes it
      * as the candidate pool. It never calls `refreshRecommendations()`, so the queue
@@ -780,11 +1194,54 @@ fun MainAppHost(
 
                 val seeds = repository.getTasteSeeds()
                 selectedSeedGenres = seeds.second
+                // Danh sách "tìm gần đây" đọc từ đĩa ngay khi mở app, để màn hình
+                // search có nội dung thay vì trống trơn ở lần mở đầu tiên.
+                recentSearches = preferences.recentSearches
+                // Pool lấy từ YouTube được seed theo đúng thể loại đã chọn, nên phải
+                // nạp gu vào bộ nhớ repository trước lần gọi pool đầu tiên.
+                repository.primeSeedGenres()
+
+                // Khôi phục gu đã học từ các phiên trước, TRƯỚC khi dựng hàng đợi:
+                // nếu dựng trước thì 20 bài đầu tiên của mỗi lần mở app lại là gợi ý
+                // của người mới, và cảm giác "app nhớ gu mình" biến mất.
+                runCatching {
+                    val history = repository.restorePlayHistory()
+                    queueManager.restoreHistory(
+                        history.map {
+                            QueueManager.HistoryEntry(
+                                trackId = it.trackId,
+                                artistKey = it.artistKey,
+                                artistName = it.artistName,
+                                genreKey = it.genreKey,
+                                completionRatio = it.completionRatio,
+                                liked = it.liked,
+                                playedAtMs = it.playedAtMs
+                            )
+                        }
+                    )
+                    // Dọn log quá cũ nhân lúc khởi động, không phải lúc đang phát.
+                    repository.prunePlayHistory()
+                }.onFailure {
+                    Log.w("OnsuTaste", "Cannot restore the listening history", it)
+                }
 
                 // Offline ngay từ đầu: bỏ hẳn bước lấy catalog. Gọi mạng lúc này chỉ
-                // trả về rỗng rồi bị lấp bằng nhạc dự phòng, tạo ra gợi ý vô nghĩa.
+                // trả về rỗng, và UI hiện thông báo offline thay vì gợi ý rác.
                 val online = NetworkMonitor.isOnline(context)
                 if (!online) isOffline = true
+
+                // Lịch sử nghe của tài khoản YouTube — tín hiệu gu **có từ trước khi
+                // cài app**. Nạp SAU `restoreHistory` để bằng chứng thu trên máy giữ ưu
+                // thế (xem `AffinityModel.seedFromHistory`), và TRƯỚC khi dựng pool để
+                // 20 bài đầu tiên đã được xếp theo gu thật. Chỉ chạy khi đã kết nối.
+                if (online && isYouTubeConnected) {
+                    runCatching {
+                        val accountHistory = repository.loadAccountHistory()
+                        queueManager.seedFromAccountHistory(accountHistory)
+                    }.onFailure {
+                        Log.w("OnsuTaste", "Cannot seed from the account history", it)
+                    }
+                }
 
                 val pool = if (!online) {
                     emptyList()
@@ -794,9 +1251,8 @@ fun MainAppHost(
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
-                        // loadRecommendationPool already falls back to the bundled catalog,
-                        // so this only happens on a programming error — never surface it as
-                        // a device-library problem.
+                        // loadRecommendationPool trả rỗng khi mạng hỏng, nên tới đây chỉ
+                        // khi có lỗi lập trình — đừng báo nhầm thành lỗi thư viện máy.
                         Log.e("OnsuRecommendations", "Cannot load the online catalog", error)
                         emptyList()
                     }
@@ -849,14 +1305,18 @@ fun MainAppHost(
                 // 4. Gắn cầu nối queue → player sau khi queue ban đầu đã dựng xong.
                 playerConnection.attachQueue()
 
-                // 5. Chỉ ở lần khôi phục này mới được phép bỏ qua màn hình đăng nhập:
-                //    đã có hồ sơ đăng nhập thì vào thẳng app; nếu chưa chọn gu nhạc thì
-                //    vào onboarding. Chưa có hồ sơ thì giữ nguyên màn hình đăng nhập.
-                val storedUser = repository.userProfileFlow.first()
-                if (storedUser?.isLoggedIn == true && currentScreen == AppScreen.AUTH) {
-                    currentScreen =
-                        if (seeds.second.isNotEmpty()) AppScreen.MAIN
-                        else AppScreen.ONBOARDING_SEEDS
+                // 5. Chỉ ở lần khôi phục này mới được phép bỏ qua màn hình đăng nhập.
+                //
+                // Điều kiện là **đã đi qua màn đăng nhập** chứ không phải "đã đăng nhập
+                // Google": chế độ khách không để lại hồ sơ nào trong Room, nên bản
+                // trước đẩy người dùng khách về màn đăng nhập mỗi lần mở app và bắt họ
+                // chọn lại thể loại — dù gu nhạc vẫn còn nguyên trong DB.
+                if (preferences.hasEnteredApp && currentScreen == AppScreen.AUTH) {
+                    currentScreen = if (seeds.second.isNotEmpty()) {
+                        AppScreen.MAIN
+                    } else {
+                        AppScreen.ONBOARDING_SEEDS
+                    }
                 }
                 catalogReady = true
                 if (localRefreshPending) {
@@ -916,11 +1376,20 @@ fun MainAppHost(
 
     BackHandler(enabled = currentScreen != AppScreen.MAIN && currentScreen != AppScreen.AUTH) {
         when (currentScreen) {
-            AppScreen.ONBOARDING_SEEDS -> currentScreen = AppScreen.AUTH
+            AppScreen.ONBOARDING_SEEDS -> currentScreen = if (isOnboardingRedo) {
+                AppScreen.SETTINGS
+            } else {
+                AppScreen.AUTH
+            }
             AppScreen.ONBOARDING_FOLDER -> currentScreen = AppScreen.ONBOARDING_SEEDS
             AppScreen.PLAYLIST_DETAIL -> currentScreen = AppScreen.LIBRARY
+            // Thư viện là tab cấp 1, nên Back từ đây về Discover — không phải về
+            // Settings như khi nó còn là một mục lồng trong Settings.
+            AppScreen.LIBRARY -> currentScreen = AppScreen.MAIN
+            AppScreen.SEARCH -> currentScreen = AppScreen.MAIN
             AppScreen.LOCAL_MUSIC -> currentScreen = AppScreen.SETTINGS
             AppScreen.PROFILE -> currentScreen = AppScreen.SETTINGS
+            AppScreen.YOUTUBE_LOGIN -> currentScreen = AppScreen.SETTINGS
             AppScreen.GAME_SETUP -> currentScreen = AppScreen.MAIN
             AppScreen.GAME_LOADING -> currentScreen = AppScreen.GAME_SETUP
             AppScreen.GAME_RESULTS -> currentScreen = AppScreen.GAME_SETUP
@@ -933,9 +1402,13 @@ fun MainAppHost(
         containerColor = MixtapeTokens.BgBase,
         contentWindowInsets = WindowInsets.statusBars,
         bottomBar = {
+            // Màn đăng nhập WebView cũng ẩn thanh điều hướng: nó là một tác vụ riêng
+            // (người dùng đang gõ mật khẩu trong trang của Google), và để thanh tab ở
+            // đó vừa ăn mất một phần trang vừa mời người dùng bỏ dở giữa chừng.
             if (currentScreen != AppScreen.ONBOARDING_SEEDS &&
                 currentScreen != AppScreen.ONBOARDING_FOLDER &&
                 currentScreen != AppScreen.AUTH &&
+                currentScreen != AppScreen.YOUTUBE_LOGIN &&
                 currentScreen != AppScreen.GAME_LOADING &&
                 currentScreen != AppScreen.GAME_PLAY &&
                 currentScreen != AppScreen.GAME_RESULTS
@@ -954,6 +1427,29 @@ fun MainAppHost(
                         )
                     }
 
+                    // Tính trạng thái chọn của từng tab **một lần**, dùng chung cho cả
+                    // `selected` lẫn nhãn. Trước đây hai chỗ tự tính lại biểu thức nên
+                    // rất dễ lệch nhau khi thêm màn con.
+                    val discoverSelected = currentScreen == AppScreen.MAIN
+                    val librarySelected = currentScreen == AppScreen.LIBRARY ||
+                        currentScreen == AppScreen.PLAYLIST_DETAIL
+                    val searchSelected = currentScreen == AppScreen.SEARCH
+                    val settingsSelected = currentScreen == AppScreen.SETTINGS ||
+                        currentScreen == AppScreen.LOCAL_MUSIC ||
+                        currentScreen == AppScreen.PROFILE
+                    val gameSelected = currentScreen == AppScreen.GAME_SETUP ||
+                        currentScreen == AppScreen.GAME_LOADING ||
+                        currentScreen == AppScreen.GAME_PLAY ||
+                        currentScreen == AppScreen.GAME_RESULTS
+
+                    val tabColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MixtapeTokens.AccentPrimary,
+                        selectedTextColor = MixtapeTokens.AccentPrimary,
+                        unselectedIconColor = MixtapeTokens.TextSecondary,
+                        unselectedTextColor = MixtapeTokens.TextSecondary,
+                        indicatorColor = MixtapeTokens.BgRaised
+                    )
+
                     NavigationBar(
                         containerColor = MixtapeTokens.BgSurface,
                         // Không đặt height cứng: NavigationBar tự cộng thêm inset của thanh
@@ -962,78 +1458,45 @@ fun MainAppHost(
                         modifier = Modifier.fillMaxWidth().testTag("bottom_nav_bar")
                     ) {
                         NavigationBarItem(
-                            selected = currentScreen == AppScreen.MAIN,
+                            selected = discoverSelected,
                             onClick = { currentScreen = AppScreen.MAIN },
                             icon = { Icon(Icons.Default.Explore, contentDescription = strings.navDiscover) },
-                            label = { Text(strings.navDiscover, style = MixtapeTypography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MixtapeTokens.AccentPrimary,
-                                selectedTextColor = MixtapeTokens.AccentPrimary,
-                                unselectedIconColor = MixtapeTokens.TextSecondary,
-                                unselectedTextColor = MixtapeTokens.TextSecondary,
-                                indicatorColor = MixtapeTokens.BgRaised
-                            )
+                            label = { NavBarLabel(strings.navDiscover, discoverSelected) },
+                            colors = tabColors
                         )
                         NavigationBarItem(
-                            selected = currentScreen == AppScreen.LIBRARY || currentScreen == AppScreen.PLAYLIST_DETAIL,
+                            selected = librarySelected,
                             onClick = { currentScreen = AppScreen.LIBRARY },
-                            icon = { Icon(Icons.Default.QueueMusic, contentDescription = strings.navLibrary) },
-                            label = { Text(strings.navLibrary, style = MixtapeTypography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MixtapeTokens.AccentPrimary,
-                                selectedTextColor = MixtapeTokens.AccentPrimary,
-                                unselectedIconColor = MixtapeTokens.TextSecondary,
-                                unselectedTextColor = MixtapeTokens.TextSecondary,
-                                indicatorColor = MixtapeTokens.BgRaised
-                            )
+                            icon = { Icon(Icons.Default.LibraryMusic, contentDescription = strings.navLibrary) },
+                            label = { NavBarLabel(strings.navLibrary, librarySelected) },
+                            colors = tabColors
                         )
                         NavigationBarItem(
-                            selected = currentScreen == AppScreen.SEARCH,
+                            selected = searchSelected,
                             onClick = { currentScreen = AppScreen.SEARCH },
                             icon = { Icon(Icons.Default.Search, contentDescription = strings.navSearch) },
-                            label = { Text(strings.navSearch, style = MixtapeTypography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MixtapeTokens.AccentPrimary,
-                                selectedTextColor = MixtapeTokens.AccentPrimary,
-                                unselectedIconColor = MixtapeTokens.TextSecondary,
-                                unselectedTextColor = MixtapeTokens.TextSecondary,
-                                indicatorColor = MixtapeTokens.BgRaised
-                            )
+                            label = { NavBarLabel(strings.navSearch, searchSelected) },
+                            colors = tabColors
                         )
                         NavigationBarItem(
-                            selected = currentScreen == AppScreen.SETTINGS ||
-                                currentScreen == AppScreen.LOCAL_MUSIC ||
-                                currentScreen == AppScreen.PROFILE,
+                            // Library không còn nằm trong Settings, nên tab Settings chỉ
+                            // sáng cho chính nó và các màn con của nó.
+                            selected = settingsSelected,
                             onClick = { currentScreen = AppScreen.SETTINGS },
                             icon = { Icon(Icons.Default.Settings, contentDescription = strings.navSettings) },
-                            label = { Text(strings.navSettings, style = MixtapeTypography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MixtapeTokens.AccentPrimary,
-                                selectedTextColor = MixtapeTokens.AccentPrimary,
-                                unselectedIconColor = MixtapeTokens.TextSecondary,
-                                unselectedTextColor = MixtapeTokens.TextSecondary,
-                                indicatorColor = MixtapeTokens.BgRaised
-                            )
+                            label = { NavBarLabel(strings.navSettings, settingsSelected) },
+                            colors = tabColors
                         )
                         NavigationBarItem(
-                            selected = currentScreen == AppScreen.GAME_SETUP ||
-                                currentScreen == AppScreen.GAME_LOADING ||
-                                currentScreen == AppScreen.GAME_PLAY ||
-                                currentScreen == AppScreen.GAME_RESULTS,
+                            selected = gameSelected,
                             onClick = {
                                 // Tapping the tab always restarts at the song list.
                                 gameStartAtDifficulty = false
                                 currentScreen = AppScreen.GAME_SETUP
                             },
                             icon = { Icon(Icons.Default.SportsEsports, contentDescription = strings.navGame) },
-                            label = { Text(strings.navGame, style = MixtapeTypography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MixtapeTokens.AccentPrimary,
-                                selectedTextColor = MixtapeTokens.AccentPrimary,
-                                unselectedIconColor = MixtapeTokens.TextSecondary,
-                                unselectedTextColor = MixtapeTokens.TextSecondary,
-                                indicatorColor = MixtapeTokens.BgRaised
-                            )
+                            label = { NavBarLabel(strings.navGame, gameSelected) },
+                            colors = tabColors
                         )
                     }
                 }
@@ -1060,8 +1523,14 @@ fun MainAppHost(
                             queueManager.updateCandidatePool(pool)
                             queueManager.initialize(pool, emptySet(), selectedSeedGenres)
                             val tracks = queueManager.queueState.value
-                            playerConnection.setQueueAndPlay(tracks, 0, 0L)
+                            // Không tự phát: người dùng vừa cấu hình xong, chưa chọn
+                            // bài nào. Nhạc vang lên "tự động" ngay lúc này giống như
+                            // app hành xử ngoài ý muốn — queue đã sẵn sàng, họ tự bấm
+                            // bài họ muốn (bài đầu đã được resolve + prepare, phát
+                            // ngay khi bấm nút play).
+                            playerConnection.setQueue(tracks, 0, 0L, autoPlay = false)
                             canLoadMoreRecommendations = true
+                            isOnboardingRedo = false
                             currentScreen = AppScreen.MAIN
                         }
                     },
@@ -1073,8 +1542,10 @@ fun MainAppHost(
                             queueManager.updateCandidatePool(pool)
                             queueManager.initialize(pool, emptySet(), selectedSeedGenres)
                             val tracks = queueManager.queueState.value
-                            playerConnection.setQueueAndPlay(tracks, 0, 0L)
+                            // Như trên: nút "Later" càng không được phép bật nhạc.
+                            playerConnection.setQueue(tracks, 0, 0L, autoPlay = false)
                             canLoadMoreRecommendations = true
+                            isOnboardingRedo = false
                             currentScreen = AppScreen.MAIN
                         }
                     }
@@ -1085,6 +1556,7 @@ fun MainAppHost(
                     currentTrackId = queueManager.currentTrack?.id,
                     isPlaying = isPlaying,
                     activeStyle = activeStyle,
+                    reasons = recommendationReasons,
                     isRefreshing = isRefreshingRecommendations,
                     canLoadMore = canLoadMoreRecommendations,
                     isOffline = isOffline,
@@ -1107,7 +1579,14 @@ fun MainAppHost(
                     onToggleDownload = { track -> toggleDownload(track) },
                     downloadState = downloadState,
                     onAddToPlaylist = { track -> trackForPlaylistDialog = track },
-                    onOpenSearch = { currentScreen = AppScreen.SEARCH },
+                    onOpenSearch = { query ->
+                        // Ô search trên Discover chỉ mang câu hỏi sang đây; việc tìm
+                        // do effect debounce ở trên lo, nên không gọi mạng ở đây.
+                        searchQuery = query
+                        rememberSearch(query)
+                        currentScreen = AppScreen.SEARCH
+                    },
+                    onFetchSuggestions = { input -> repository.searchSuggestions(input) },
                     onOpenSettings = { currentScreen = AppScreen.SETTINGS }
                 )
 
@@ -1172,8 +1651,27 @@ fun MainAppHost(
                     candidatePool = searchPool,
                     currentTrackId = queueManager.currentTrack?.id,
                     isPlaying = isPlaying,
+                    // Bấm một kết quả phải phát **cả danh sách kết quả** từ vị trí đó,
+                    // không phải đúng một bài: trước đây hàng đợi bị thay bằng một phần
+                    // tử, nên nghe hết bài là im và nút Next không có gì để chuyển —
+                    // trong khi người dùng vừa nhìn thấy 20 bài cùng tên tìm kiếm.
                     onPlayTrack = { track ->
-                        playerConnection.playTracks(listOf(track), 0)
+                        val fromYouTube = youtubeResults.indexOfFirst { it.id == track.id }
+                        if (fromYouTube >= 0) {
+                            playerConnection.playTracks(youtubeResults, fromYouTube)
+                        } else {
+                            // Bài trong máy: phát theo đúng danh sách đang hiện, để next
+                            // cũng đi trong kết quả chứ không nhảy về Discover.
+                            val visible = searchPool.filter {
+                                it.title.contains(searchQuery, ignoreCase = true) ||
+                                    it.artist.contains(searchQuery, ignoreCase = true)
+                            }
+                            val index = visible.indexOfFirst { it.id == track.id }
+                            playerConnection.playTracks(
+                                if (visible.isEmpty()) listOf(track) else visible,
+                                index.coerceAtLeast(0)
+                            )
+                        }
                     },
                     onToggleLike = { track -> toggleLikeTrack(track) },
                     onAddToPlaylist = { track -> trackForPlaylistDialog = track },
@@ -1181,8 +1679,18 @@ fun MainAppHost(
                     onToggleDownload = { track -> toggleDownload(track) },
                     youtubeResults = youtubeResults,
                     isSearchingYouTube = isSearchingYouTube,
+                    isLoadingMoreYouTube = isLoadingMoreSearch,
+                    hasMoreYouTube = searchContinuation != null,
+                    onLoadMoreYouTube = { loadMoreSearchResults() },
                     youtubeMessage = youtubeMessage,
-                    onSearchYouTube = { searchYouTube() }
+                    filter = searchFilter,
+                    onSelectFilter = { searchFilter = it },
+                    recentQueries = recentSearches,
+                    onClearRecent = {
+                        preferences.recentSearches = emptyList()
+                        recentSearches = emptyList()
+                    },
+                    onSubmitQuery = { rememberSearch(searchQuery) }
                 )
 
                 AppScreen.LOCAL_MUSIC -> LocalMusicScreen(
@@ -1213,7 +1721,7 @@ fun MainAppHost(
                 )
 
                 AppScreen.SETTINGS -> SettingsScreen(
-                    user = currentUser,
+                    user = displayUser,
                     themeMode = themeMode,
                     language = language,
                     onSelectTheme = onThemeChange,
@@ -1222,34 +1730,53 @@ fun MainAppHost(
                     onToggleHaptics = onHapticsChange,
                     onOpenProfile = { currentScreen = AppScreen.PROFILE },
                     onOpenLocalMusic = { currentScreen = AppScreen.LOCAL_MUSIC },
-                    onResetOnboarding = { currentScreen = AppScreen.ONBOARDING_SEEDS },
-                    onSignOut = {
-                        scope.launch {
-                            authManager.signOut()
-                            // Thư viện của tài khoản vừa đăng xuất vẫn nằm trong DB theo
-                            // ownerId; chỉ cần bỏ trạng thái đang hiển thị và dừng nhạc.
-                            resetAccountSessionState()
-                            currentScreen = AppScreen.AUTH
-                        }
+                    youtubeConnected = isYouTubeConnected,
+                    onConnectYouTube = { currentScreen = AppScreen.YOUTUBE_LOGIN },
+                    onDisconnectYouTube = { disconnectYouTube() },
+                    onResetOnboarding = {
+                        isOnboardingRedo = true
+                        currentScreen = AppScreen.ONBOARDING_SEEDS
                     }
                 )
 
                 AppScreen.PROFILE -> ProfileScreen(
-                    user = currentUser,
+                    user = displayUser,
+                    ytConnected = isYouTubeConnected,
                     onBack = { currentScreen = AppScreen.SETTINGS },
                     onSignIn = { currentScreen = AppScreen.AUTH },
                     onSignOut = {
                         scope.launch {
                             authManager.signOut()
+                            // Phiên YouTube là cùng một tài khoản: đăng xuất mà để lại
+                            // cookie thì app vẫn xin được luồng phát của người vừa
+                            // đăng xuất, và gợi ý vẫn theo gu của họ.
+                            disconnectYouTube(notify = false)
                             resetAccountSessionState()
+                            // Đăng xuất là lần duy nhất được đặt lại cờ này: lần mở sau
+                            // phải hỏi lại "đăng nhập hay dùng khách".
+                            preferences.hasEnteredApp = false
                             currentScreen = AppScreen.AUTH
                         }
+                    }
+                )
+
+                AppScreen.YOUTUBE_LOGIN -> YouTubeLoginScreen(
+                    onCookieCaptured = { cookie -> connectYouTube(cookie) },
+                    onCancel = {
+                        // Huỷ từ màn đăng nhập thì quay lại đúng chỗ đã mở nó.
+                        val wasSigningIn = signInViaWebView
+                        signInViaWebView = false
+                        currentScreen = if (wasSigningIn) AppScreen.AUTH else AppScreen.SETTINGS
                     }
                 )
 
                 AppScreen.AUTH -> GoogleAuthScreen(
                     currentUser = currentUser,
                     onGoogleSignIn = { authManager.signIn() },
+                    onWebViewSignIn = {
+                        signInViaWebView = true
+                        currentScreen = AppScreen.YOUTUBE_LOGIN
+                    },
                     requireOtp = AuthConfig.requireOtp,
                     otpService = otpSetup.service,
                     otpConfigError = otpSetup.error,
@@ -1266,6 +1793,9 @@ fun MainAppHost(
                             // Vào chế độ khách phải thực sự rời tài khoản đang đăng nhập,
                             // nếu không người dùng vẫn thấy thư viện của tài khoản đó.
                             repository.clearUser()
+                            // Và phải bỏ luôn phiên YouTube: giữ cookie thì gợi ý vẫn
+                            // xếp theo gu của người vừa rời đi, còn UI thì nói "Khách".
+                            disconnectYouTube(notify = false)
                             applyAccountChange()
                         }
                     },
@@ -1273,7 +1803,13 @@ fun MainAppHost(
                     onSignOut = {
                         scope.launch {
                             authManager.signOut()
+                            disconnectYouTube(notify = false)
                             resetAccountSessionState()
+                            // Đăng xuất ở đây (màn AUTH mở lại từ Profile) phải khớp
+                            // hành vi của đăng xuất từ Profile: lần mở app sau phải
+                            // hỏi lại "đăng nhập hay dùng khách", không nhảy thẳng
+                            // vào MAIN với tư cách Khách.
+                            preferences.hasEnteredApp = false
                         }
                     },
                     onBack = { currentScreen = AppScreen.SETTINGS }
@@ -1376,7 +1912,7 @@ fun MainAppHost(
                     isDownloading = downloadState.isDownloading(curTrack.id),
                     downloadProgress = downloadState.progressOf(curTrack.id) ?: 0f,
                     onPlayGame = {
-                        // "This song is nice — let me play Auditsu! with it."
+                        // "This song is nice — let me play Onsu! with it."
                         gameTrack = curTrack
                         gameStartAtDifficulty = true
                         isNowPlayingOpen = false
