@@ -1,16 +1,19 @@
 # Đề cương báo cáo BTL — app nghe nhạc Onsu
 
-Sườn này bám theo khung 3 chương trong slide của thầy (Ch.1 Giới thiệu, Ch.2 Quy trình thiết kế,
-Ch.3 Thiết kế app) và cố tình dùng lại bộ 4 thấu kính **Component · Flow · Access · State** mà thầy
-dùng ở bài *Knowledge check: spot the UI problems*. Viết theo kiểu **báo cáo kỹ thuật**, không viết
-như luận văn. Độ dài đích: 25–30 trang.
+Sườn này bám theo khung trong slide của thầy (Ch.1 Giới thiệu, Ch.2 Phân tích và thiết kế,
+Ch.3 Cài đặt, Ch.4 Kiểm thử) và cố tình dùng lại bộ 4 thấu kính **Component · Flow · Access ·
+State** mà thầy dùng ở bài *Knowledge check: spot the UI problems*. Viết theo kiểu **báo cáo
+kỹ thuật**, không viết như luận văn. Độ dài đích: **25–30 trang**.
 
-Cập nhật theo commit `a5ed270` (*feat(game): Auditsu! rhythm mode, new launcher icon, two-mode theme*):
-module game là **chức năng lớn thứ hai** của app — 15 file, **2.568 dòng Kotlin** trong
-`app/src/main/java/com/onsu/game/` (commit đó đụng 67 file, +7.586 dòng, nhưng con số 7.586 là của cả
-commit gồm launcher icon, theme, test và tài liệu — đừng dùng nó để nói về riêng game). 126/201 unit
-test thuộc về game, thêm 2 bảng Room và 4 màn `GAME_*` trong `AppScreen`. Bỏ qua nó trong báo cáo là
-mất gần một nửa khối lượng thực tế của nhóm.
+> **Bản v2 — cập nhật tới release 1.0.3 (versionCode 4, commit `ff8e2e0`, 29/11).**
+> Khác lớn nhất so với bản v1 (viết từ thời commit `a5ed270`): nguồn nhạc duy nhất giờ là
+> **YouTube qua InnerTube** (Audius + SoundHelix đã bỏ), có **đăng nhập YouTube bằng cookie
+> tài khoản Google**, đề xuất cá nhân hoá 2 tầng, và một vòng **kiểm thử–rà soát–sửa lỗi**
+> có tài liệu đo đạc (bổ sung 2.13 và bảng trước/sau mới ở 4.6).
+> Số liệu code lấy thật từ `git ls-files` ngày 29/11: **90 file Kotlin · 24.605 dòng ·
+> 41 file test** (riêng mini-game: 15 file / 2.575 dòng).
+> ⚠️ Các số dòng `file.kt:123` trích từ bản v1 **đã stale** sau các commit 29/11 — khi viết
+> báo cáo phải đối chiếu lại rồi mới trích, hoặc ghi `(Đ)` và tra lúc viết.
 
 Quy ước: mục nào có `(Đ)` là chỗ phải chèn số liệu/hình thật lấy từ source, không nói chung chung.
 
@@ -20,14 +23,14 @@ Quy ước: mục nào có `(Đ)` là chỗ phải chèn số liệu/hình thậ
 
 - **Lý do chọn đề tài**: nhu cầu nghe nhạc cá nhân, thư viện nhạc nằm lẫn trong máy và trên dịch vụ
   trực tuyến, các app hiện tại nặng quảng cáo.
-- **Mục tiêu**: nghe nhạc cục bộ và trực tuyến, phát nền, tạo playlist, tải bài về máy cá nhân,
-  đăng nhập Google, cá nhân hoá theo thể loại, **và một mini-game nhịp điệu chơi trên chính bài hát
-  đang nghe**.
-- **Phạm vi**: Android, Kotlin/Jetpack Compose, một nền tảng, có mạng. Ghi rõ *không* cam kết đồng bộ
-  đa thiết bị.
+- **Mục tiêu**: nghe nhạc trực tuyến (YouTube) và cục bộ, phát nền, tạo playlist, tải bài về máy cá
+  nhân, đăng nhập để gợi ý theo gu thật, cá nhân hoá theo thể loại, **và một mini-game nhịp điệu
+  chơi trên chính bài hát đang nghe**.
+- **Phạm vi**: Android, Kotlin/Jetpack Compose, một nền tảng, có mạng cho nguồn online. Ghi rõ
+  *không* cam kết đồng bộ đa thiết bị, phát video (chỉ audio).
 - **Phương pháp**: thu thập nhu cầu → đặc tả → thiết kế → cài đặt → kiểm thử, đúng vòng đời ở
-  slide Ch.1 tr.16.
-- **Bảng phân công thành viên** và tiến độ theo tuần.
+  slide Ch.1 tr.16; bổ sung vòng **thực nghiệm đo API trước khi code** (mục 2.13).
+- **Bảng phân công thành viên** và tiến độ theo tuần `(Đ)` — *chờ nhóm điền*.
 
 ---
 
@@ -37,30 +40,39 @@ Viết ngắn, đủ ý, không dán "lịch sử Android".
 
 - **1.1 Ứng dụng di động và đặc trưng**: tính tập trung vào một nhóm chức năng, phiên dùng ngắn,
   phản hồi tức thì, ràng buộc mạng không ổn định và pin hữu hạn. Ánh xạ vào Onsu: cache danh mục
-  nhạc để giảm tải mạng, phát nền bằng foreground service, xin quyền đọc phương tiện đúng lúc.
+  nhạc để giảm tải mạng, phát nền bằng foreground service, xin quyền đọc phương tiện đúng lúc,
+  giới hạn số request lúc mở app (pre-warm chỉ 2 bài).
 - **1.2 Native hay cross-platform**: dựng bảng so sánh Native (Kotlin, hợp ngữ cảnh Android, tối ưu
   Media3) với Flutter/React Native/KMP. Kết luận chọn **Native Android + Kotlin**, nêu lý do thật là
-  Media3, Room, Compose đều Android-first.
-- **1.3 Kiến trúc 3 lớp** (slide Ch.1 tr.13–14) — kẻ bảng ánh xạ **tên package thật**:
-  - *Presentation*: `app/src/main/java/com/onsu/ui/screens/Screens.kt`, `ui/components/Components.kt`,
-    `ui/theme/MusicStyles.kt`, `MainActivity.kt`, `game/ui/screens/GameScreens.kt`.
-  - *Business logic / Domain*: `player/QueueManager.kt`, `player/QueueReconciler.kt`,
-    `scoring/ScoringEngine.kt`, `player/PlayerConnection.kt`, `data/repository/MusicRepository.kt`,
-    `game/engine/GameStateMachine.kt`, `game/engine/ScoreCalculator.kt`, `game/chart/ChartGenerator.kt`.
-  - *Data*: `data/local/AppDatabase.kt` (Room), `data/remote/RemoteApis.kt` (Audius),
-    `data/download/TrackDownloader.kt`, `data/auth/GoogleAuthManager.kt`,
+  Media3, Room, Compose đều Android-first, và bounded-range DataSource phải tự viết gắn vào Media3.
+- **1.3 Kiến trúc 3 lớp** (slide Ch.1 tr.13–14) — kẻ bảng ánh xạ **tên package thật** (đã cập nhật
+  sau khi bỏ Audius, thay ScoringEngine bằng AffinityModel):
+  - *Presentation*: `app/src/main/java/com/onsu/ui/screens/Screens.kt`, `ui/screens/YouTubeLoginScreen.kt`,
+    `ui/components/Components.kt`, `ui/theme/MusicStyles.kt`, `MainActivity.kt`, `game/ui/screens/GameScreens.kt`.
+  - *Business logic / Domain*: `player/PlayerConnection.kt`, `player/PlaybackService.kt`,
+    `player/QueueReconciler.kt`, `player/PreWarmPolicy.kt`, `scoring/QueueManager.kt`,
+    `scoring/AffinityModel.kt`, `data/repository/MusicRepository.kt`,
+    `game/engine/GameStateMachine.kt`, `game/chart/ChartGenerator.kt`.
+  - *Data*: `data/remote/YouTubeMusicSource.kt` (InnerTube), `data/local/AppDatabase.kt` (Room v6),
+    `data/download/TrackDownloader.kt`, `data/auth/` (GoogleAuthManager + YouTubeCredentialStore),
     `data/scanner/LocalMusicScanner.kt`, `game/chart/ChartRepository.kt`.
-  - Sơ đồ luồng dữ liệu một chiều: UI → Repository → (Room | Audius | MediaStore). Với game:
+  - Luồng dữ liệu một chiều: UI → Repository → (Room | InnerTube | MediaStore). Với game:
     UI → `GameStateMachine` (hàm thuần) → `ChartRepository` → Room.
 
   Điểm đáng nói khi bảo vệ: hai module **dùng chung đúng một tầng** (`Track`, Room, Media3) nhưng
   không phụ thuộc nhau. Đây là lợi ích thật của kiến trúc 3 lớp, không phải lý thuyết suông.
-- **1.4 Công nghệ sử dụng** `(Đ)`: Kotlin, Jetpack Compose và Material 3, Media3/ExoPlayer, Room,
-  OkHttp, Coil, coroutines/Flow, Firebase. Thêm phần game: `Choreographer` cho vòng lặp khung hình,
-  `AudioTrack` + tổng hợp PCM thuần Kotlin cho hiệu ứng âm, `VibratorManager` cho phản hồi rung.
+- **1.4 Công nghệ sử dụng** `(Đ)`: Kotlin, Jetpack Compose và Material 3, Media3/ExoPlayer +
+  MediaSessionService, Room (schema export + migration có chủ đích), OkHttp, Coil, coroutines/Flow.
+  Phần riêng của Onsu (đây là điểm khác biệt so với app mẫu trong slide):
+  - **YouTube InnerTube API** — API nội bộ, không chính thức; giải thích vì sao Data API v3
+    không đủ (chỉ trả metadata, không trả URL audio).
+  - **WebView cookie session** cho đăng nhập YouTube — giải thích trade-off với OAuth ở 3.4.
+  - **Android Keystore** (AES/GCM) mã hoá cookie phiên.
+  - Game: `Choreographer`, `AudioTrack` + tổng hợp PCM thuần Kotlin, `VibratorManager`.
   Lấy version thật từ `gradle/libs.versions.toml`.
 - **1.5 MVP và vòng đời sản phẩm**: kể chuyện Idea → Prototype → MVP → phản hồi người dùng → phát
-  hành; nói rõ bản nộp là MVP gồm những gì.
+  hành; bản nộp là MVP gồm: nguồn YouTube + đăng nhập cookie + đề xuất cá nhân hoá + phát nền +
+  tải offline + mini-game.
 
 ---
 
@@ -69,37 +81,41 @@ Viết ngắn, đủ ý, không dán "lịch sử Android".
 Chương này thầy cho nhiều slide nhất nên viết kỹ nhất.
 
 - **2.1 Khởi tạo ý tưởng** theo worksheet slide Ch.2 tr.7: Problem Statement, Target Users, App
-  Category (Giải trí/Nghe nhạc), **USP** phải cụ thể và kiểm chứng được, ví dụ "một app duy nhất gộp
-  nhạc trong máy và nguồn trực tuyến, tải bài về nghe offline mà không cần tài khoản trả phí".
-- **2.2 Persona** `(Đ)`: 1–2 persona, đủ 5 trường ở slide tr.20 (nhân khẩu học, mục tiêu, điểm đau,
-  hành vi dùng, bối cảnh dùng). Ví dụ "Nam, 21, sinh viên, nghe lúc đi xe buýt, tai nghe rẻ, mạng yếu".
+  Category (Giải trí/Nghe nhạc), **USP** phải cụ thể và kiểm chứng được: "một app duy nhất gộp nhạc
+  trong máy và toàn bộ kho YouTube, tải bài về nghe offline, gợi ý theo đúng lịch sử nghe YouTube
+  của chính người dùng".
+- **2.2 Persona** `(Đ)`: 1–2 persona, đủ 5 trường ở slide tr.20. Ví dụ "Nam, 21, sinh viên, nghe lúc
+  đi xe buýt, tai nghe rẻ, mạng yếu, đã có tài khoản Google và lịch sử nghe YouTube sẵn".
 - **2.3 Nghiên cứu thị trường và đối thủ**: khảo sát bao nhiêu người, hỏi gì `(Đ)`; bảng phân tích đối
-  thủ (Spotify, YouTube Music, local player); **ma trận SWOT** 4 ô đúng slide tr.22.
+  thủ (Spotify, YouTube Music, local player); **ma trận SWOT** 4 ô đúng slide tr.22. Điểm phân tích
+  đáng viết: Onsu **dùng đúng kho nhạc của YouTube** (USP so với local player) mà **không có
+  quảng cáo/đề xuất ép** (so với YouTube Music chính chủ).
 - **2.4 Ưu tiên tính năng bằng ma trận Impact–Effort** `(Đ)`: vẽ 4 ô Quick Wins, Major Projects,
-  Fill-ins, Thankless Tasks rồi xếp tính năng Onsu vào. Nhắc quy tắc dọn hết Quick Wins trước.
-- **2.5 Đặc tả yêu cầu**: bảng yêu cầu chức năng (đăng nhập, quét nhạc máy, phát, playlist, tải bài,
-  tìm kiếm, cá nhân hoá, **mini-game nhịp điệu**) và yêu cầu phi chức năng, **bám 3 trụ cột** ở
-  slide tr.2: trải nghiệm người
-  dùng, an toàn và quyền riêng tư, mục tiêu kinh doanh. Đồ án phi lợi nhuận thì ghi rõ ở trụ cột ba.
+  Fill-ins, Thankless Tasks rồi xếp tính năng Onsu vào. Ví dụ đặt lại: offline download = Quick Win;
+  đăng nhập cookie = Major Project; poToken chống bot-check = Thankless (nhưng vẫn làm nền).
+- **2.5 Đặc tả yêu cầu**: bảng yêu cầu chức năng (tìm kiếm YouTube có phân trang, phát stream,
+  đăng nhập cookie, đề xuất cá nhân hoá, tải bài, playlist/like, phát nền, nhạc trong máy,
+  **mini-game nhịp điệu**) và yêu cầu phi chức năng, **bám 3 trụ cột** ở slide tr.2: trải nghiệm người
+  dùng, an toàn và quyền riêng tư (cookie mã hoá Keystore + loại trừ khỏi backup — mục 3.7),
+  mục tiêu kinh doanh (đồ án phi lợi nhuận — ghi rõ ở trụ cột ba).
 - **2.6 User story MVP** `(Đ)`: 6–10 story, **giữ nguyên khuôn** "As a [user], I want [goal], so that
   [value]" như slide tr.15. Ghi rõ cái nào bắt buộc, cái nào cắt.
-- **2.7 User flow**: sơ đồ tuần tự cho 3 luồng chính là *phát một bài trực tuyến*, *tải bài về máy*
-  và *vào game từ bài đang phát*. Mỗi mũi tên chú thích luôn điểm người dùng có thể hụt.
-  Luồng game (bám `AppScreen` ở `MainActivity.kt:124`): tab Game → `GAME_SETUP` (chọn bài + độ khó)
-  → `GAME_LOADING` → `GAME_PLAY` → `GAME_RESULTS`. Điểm hụt đã biết: chọn bài mà danh mục trực tuyến
-  đang rỗng thì danh sách chỉ còn nhạc máy — chính là lỗi được ghi ở đầu `game/GameSongPool.kt`.
-- **2.8 Kiến trúc thông tin và điều hướng** `(Đ)`: mô tả thanh điều hướng đáy và **liệt kê đúng số
-  mục thật** — app đang có **5 mục**: Discover, Library, Search, Settings, Game
-  (`MainActivity.kt:922`–`:988`, 5 `NavigationBarItem`). Con số 5 **chạm đúng trần ngưỡng 3–5 mục** mà thầy dạy ở slide
-  tr.24, nên đây là chỗ nên phân tích: thêm mục thứ sáu là vi phạm, và đây chính là lý do game phải
-  gộp vào thanh điều hướng thay vì mở màn riêng. Các màn `LIBRARY`, `PLAYLIST_DETAIL`, `LOCAL_MUSIC`,
-  `PROFILE` cùng 4 màn `GAME_*` là màn hình xếp chồng, có `BackHandler` ở `MainActivity.kt:875`.
+- **2.7 User flow**: sơ đồ tuần tự cho 3 luồng chính: *(a) phát một bài từ tìm kiếm* — bấm → resolve
+  URL qua `/player` (1 round trip) → vá media item → buffer → phát, kèm đường pre-warm; *(b) đăng
+  nhập cookie* — WebView → accounts.google.com → về music.youtube.com → bắt cookie → Keystore →
+  request có `SAPISIDHASH`; *(c) vào game từ bài đang phát*. Mỗi mũi tên chú thích điểm người dùng
+  có thể hụt.
+- **2.8 Kiến trúc thông tin và điều hướng** `(Đ)`: thanh điều hướng đáy **5 mục**: Discover, Library,
+  Search, Settings, Game — **chạm đúng trần ngưỡng 3–5 mục** của slide tr.24, đây là chỗ nên phân
+  tích: thêm mục thứ sáu là vi phạm. Các màn `LIBRARY`, `PLAYLIST_DETAIL`, `LOCAL_MUSIC`, `PROFILE`,
+  `YOUTUBE_LOGIN` cùng 4 màn `GAME_*` là màn xếp chồng, có `BackHandler` riêng (luồng back của
+  onboarding làm lại khác luồng onboarding đầu — đã sửa, ghi ở 4.6). Số dòng đối chiếu lại `(Đ)`.
 - **2.9 Wireframe, Mockup, Prototype** `(Đ)`: dán 3 mức cho **cùng một màn hình** (gợi ý màn Phát
   nhạc), kèm một dòng nói mục đích từng mức là cấu trúc, diện mạo, rồi cảm giác.
 - **2.10 Design system và design tokens** `(Đ)`: bảng trích `ui/theme/MusicStyles.kt` cho **cả hai bộ
-  token**, đây là điểm nên khoe vì đúng tinh thần slide tr.25:
+  token** — điểm nên khoe vì đúng tinh thần slide tr.25:
 
-  | Token | Tối (`MusicStyles.kt:57`–`:69`) | Sáng (`:74`–`:85`) |
+  | Token | Tối | Sáng |
   |---|---|---|
   | `bgBase` | `#0B0B0F` | `#F6F6FA` |
   | `bgSurface` | `#15151C` | `#FFFFFF` |
@@ -122,270 +138,204 @@ Chương này thầy cho nhiều slide nhất nên viết kỹ nhất.
   Tức màu nhấn cũ **dùng được trên nền tối nhưng không dùng được trên nền sáng** — đây là lý do kỹ
   thuật thật của việc tách hai bộ token, không phải sở thích thẩm mỹ. Thêm thang typography, bán kính
   viền, khoảng cách 8dp, và ghi rõ kế thừa Material 3.
-- **2.11 Thiết kế CSDL** `(Đ)`: ERD **9 bảng** Room trích từ `data/local/entities/Entities.kt` —
+- **2.11 Thiết kế CSDL** `(Đ)`: ERD **10 bảng** Room trích từ `data/local/entities/Entities.kt` —
   7 bảng nhạc (`playback_session`, `liked_tracks`, `playlists`, `playlist_items`, `downloaded_tracks`,
-  `taste_profile`, `users`) cộng 2 bảng game (`game_charts`, `game_scores`). Nêu khoá ngoài, cột
-  `ownerId` tách theo tài khoản, và **khoá ghép của `game_charts`** là `(songId, difficulty,
-  chartVersion)` — đây là điểm thiết kế hay: chart sinh một lần rồi bất biến, nên điểm số lịch sử
-  luôn so sánh được. Ghi version `5` ở `data/local/AppDatabase.kt:40`, `MIGRATION_4_5` ở `:185`, và
-  nhắc `fallbackToDestructiveMigration()` ở `:217` là rủi ro mất dữ liệu nếu quên migration.
-- **2.12 Thiết kế mini-game như một hệ thống** `(Đ)` — dùng đúng ngôn ngữ của thầy về *component
-  system* và *system states*:
-  - **Chọn control khớp dữ liệu** (Ch.3 tr.8): thay vì bắt người chơi gõ, mỗi phách là **4 mũi tên
-    cố định** (`game/chart/Difficulty.kt`), tức bài toán *discrete choice* chứ không phải free text.
-  - **Bốn mức độ khó** EASY/NORMAL/EXPERT/ASIAN. Nêu bảng tham số thật: `slotMs` 5000/5000/4000/4000,
-    số mũi tên mỗi cụm 4/5/7/7, số hướng 4/4/4/**8**, tỉ lệ mũi tên ngược 0/0/10%/30%. Cửa sổ chấm
-    **giống nhau ở mọi mức** (±45/100/170 ms) — nên độ khó đến từ *nhịp độ*, không phải từ việc bóp
-    thời gian, đây là quyết định thiết kế cần giải thích trong báo cáo.
-  - **Phản hồi năm trạng thái** (Ch.3 tr.36–37) map thẳng vào game: *Idle* (mũi tên chờ) → *Pressed*
-    (rung + tiếng bấm) → *Loading* (`GAME_LOADING`) → *Success* (`PHRASE_RESULT`) → *Failure*
-    (`MISS`, mất combo). Đây là ví dụ đẹp nhất trong cả app để chứng minh mục 04 của Ch.3.
-  - **Không báo trạng thái bằng màu đơn thuần** (Ch.3 tr.32–33): mũi tên ngược (đỏ) phải được trả
-    lời bằng hướng **đối diện**, tức có quy tắc hình học đi kèm chứ không chỉ đổi màu.
-  - **Tiếp cận**: hai chỗ `contentDescription = null` trong `GameScreens.kt` (`:442`, `:613`) đều là
-    icon trang trí nằm cạnh tiêu đề bài hát đã có text, nên **đúng**, không phải lỗi. Nhưng đừng kết
-    luận "game đã tiếp cận tốt": bàn phím 3×3 ở `Components.kt:1268`–`:1305` không có semantics nào,
-    là lỗ hổng thật và được phân tích ở mục 4.5. Ghi cả hai mặt này thì mục 2.12 và 4.5 mới nhất quán.
+  `taste_profile`, `users`), cộng `play_events` (v6 — log sự kiện nghe để mô hình gu học từ DB),
+  cộng 2 bảng game (`game_charts`, `game_scores`). Nêu khoá ngoài, cột `ownerId` tách theo tài khoản,
+  và **khoá ghép của `game_charts`** là `(songId, difficulty, chartVersion)` — chart sinh một lần rồi
+  bất biến, nên điểm lịch sử luôn so sánh được. Ghi version **6** ở `AppDatabase.kt`, chuỗi migration
+  1→6 với `MIGRATION_5_6` tạo `play_events` kèm 3 index — nhắc `fallbackToDestructiveMigration()` là
+  rủi ro mất dữ liệu nếu quên migration.
+- **2.12 Thiết kế mini-game như một hệ thống** `(Đ)` — giữ nguyên nội dung bản v1 (vẫn đúng), gồm:
+  chọn control khớp dữ liệu (4 mũi tên cố định = discrete choice); 4 mức khó đến từ *nhịp độ* chứ
+  không phải bóp thời gian (cửa sổ chấm ±45/100/170 ms **giống nhau ở mọi mức**); phản hồi 5 trạng
+  thái Idle→Pressed→Loading→Success→Failure map thẳng slide Ch.3 tr.36–37; không báo trạng thái bằng
+  màu đơn thuần (mũi tên đỏ phải có quy tắc hình học đi kèm). Lưu ý nhất quán với mục 4.5 (bàn phím
+  3×3 vẫn thiếu semantics).
+- **2.13 (mới — điểm nhấn phương pháp) Vòng lặp thực nghiệm "đo trước — vẽ sau"**:
+  YouTube **không có API phát nhạc chính thức** — Data API v3 chỉ trả metadata. Nhóm xây script probe
+  (`tools/yt_probe.py`, `tools/yt_clients3.py`) gọi thẳng InnerTube từ IP Việt Nam, đo **ma trận 13
+  client** (nào trả URL trực tiếp, nào bị cap ~1 MiB, nào bị bot-check, nào cần cipher) rồi mới code
+  app bám đúng hình dạng response đã đo (toàn bộ số liệu + cách chạy lại: `docs/HUONG-DAN-YOUTUBE.md`,
+  Phụ lục A). Sau khi code: ~300 unit test → rà soát 4 hướng độc lập (phát / dữ liệu / UI / auth) →
+  sửa 1 lỗi P0 + 9 lỗi P1 trước khi release. Trình bày như sơ đồ vòng lặp; đây là minh chứng "quy
+  trình có kiểm chứng", không code theo cảm tính.
 
 ---
 
 ## Chương 3 — Cài đặt (6 trang)
 
-- **3.1 Môi trường**: Android Studio, JDK, AGP, minSdk và targetSdk, thiết bị test `(Đ)`, lấy từ
-  `app/build.gradle.kts`.
-- **3.2 Tầng giao diện**: Compose và Material 3; liệt kê **đủ 14 giá trị** của `enum AppScreen`
-  (`MainActivity.kt:124`–`:139`): ONBOARDING_SEEDS, ONBOARDING_FOLDER, MAIN, LIBRARY, PLAYLIST_DETAIL,
-  SEARCH, LOCAL_MUSIC, SETTINGS, PROFILE, AUTH, **GAME_SETUP, GAME_LOADING, GAME_PLAY, GAME_RESULTS**.
-  Mỗi màn một screenshot kèm chú thích. Đừng chỉ liệt kê 10 màn đầu rồi bỏ nhóm `GAME_*` — người đọc
-  sẽ đối chiếu với ảnh và thấy thiếu.
-- **3.3 Tầng nghiệp vụ, điểm kỹ thuật đáng khoe nhất**:
-  - `scoring/ScoringEngine.kt` chấm điểm và sắp hàng đợi theo sở thích.
-  - `player/QueueReconciler.kt` là **hàm thuần** so khớp hàng đợi với ExoPlayer, nêu lý do tách ra để
-    test được.
-  - `player/PlayerConnection.kt` và `player/PlaybackService.kt` dùng Media3 session, điều khiển từ
-    thông báo, `foregroundServiceType="mediaPlayback"`.
-  - `data/repository/MusicRepository.kt` gộp pool cục bộ và trực tuyến, cache, mutex chống gọi trùng.
-- **3.4 Tầng dữ liệu**: Room; Audius qua OkHttp với **3 discovery provider dự phòng** ở
-  `data/remote/RemoteApis.kt:17` và danh mục SoundHelix làm bộ đệm khi mạng yếu;
-  `data/download/TrackDownloader.kt` cùng `MediaStorePublisher.kt` ghi bài vào `Music/Onsu` qua
-  MediaStore kèm `IS_PENDING`; `data/auth/` dùng Google Sign-In và mã OTP qua Supabase;
+- **3.1 Môi trường**: Android Studio, JDK 23, AGP 9.1.1, minSdk 24 / targetSdk 36, thiết bị test
+  (emulator `onsu_api34` Android 14 + máy thật) `(Đ)`, lấy từ `app/build.gradle.kts` và
+  `docs/TEST-EMULATOR.md`.
+- **3.2 Tầng giao diện**: Compose và Material 3; liệt kê **đủ các giá trị của `enum AppScreen`**
+  (onboarding 2 bước, MAIN/Discover, LIBRARY, PLAYLIST_DETAIL, SEARCH, LOCAL_MUSIC, SETTINGS,
+  PROFILE, AUTH, **YOUTUBE_LOGIN**, 4 màn `GAME_*`) `(Đ)`. Mỗi màn một screenshot kèm chú thích.
+- **3.3 Tầng nghiệp vụ, các điểm kỹ thuật đáng khoe**:
+  - `data/remote/YouTubeMusicSource.kt` — toàn bộ giao tiếp InnerTube: search `WEB_REMIX` có phân
+    trang (20 dòng/trang + continuation), radio `RDAMVM{videoId}`, lấy URL stream bằng client
+    `VISIONOS/ANDROID/IOS`, đọc googlevideo theo **bounded range 256 KiB** qua
+    `YouTubeDataSource` cắm vào Media3 (giải thích: GET trần và range mở đều bị 403, đo được),
+    cache URL theo hạn dùng (giới hạn 64 entry), chấp nhận cookie xoay vòng.
+  - **Đăng nhập cookie**: `YouTubeLoginScreen` (WebView mở trang chính thức của Google + hiển thị
+    địa chỉ thật — chống cảm giác giả mạo), `YouTubeCredentialStore` mã hoá cookie bằng Keystore,
+    request có `Authorization: SAPISIDHASH` tính đúng origin theo host. Nêu rõ trade-off: chọn
+    cookie thay OAuth vì refresh-token của app chưa được Google verify chỉ sống 7 ngày, và token
+    OAuth không cá nhân hoá được InnerTube. **Cookie client stream luôn ẩn danh** — gắn cookie đăng
+    nhập vào client thiết-bị là 401 cho cả ba client (lỗi thật đã gặp, đo ở Phụ lục B).
+  - `player/QueueReconciler.kt` là **hàm thuần** so khớp hàng đợi với ExoPlayer — nêu lý do tách ra
+    để test được trên JVM.
+  - `player/PlayerConnection.kt` + `PreWarmPolicy.kt`: bài vào queue **chưa có URL**, pre-warm 2 bài
+    kế tiếp; URL resolve xong ghi ngược cả vào queue lẫn media item; `PlaybackService` tự cứu item
+    rỗng (`FILE_NOT_FOUND` → resolve tại chỗ) và tự làm mới URL hết hạn giữa chừng — phát nền sống
+    sót qua mạng chập chờn.
+  - `player/PlaybackService.kt` dùng Media3 session, điều khiển từ thông báo,
+    `foregroundServiceType="mediaPlayback"`.
+  - `data/repository/MusicRepository.kt` gộp pool, cache, mutex chống gọi trùng;
+    `scoring/QueueManager.kt` + `scoring/AffinityModel.kt` (thay ScoringEngine) chấm điểm và sắp
+    hàng đợi theo sở thích.
+- **3.4 Tầng dữ liệu & xác thực**: Room v6 với schema export + migration 1→6; `data/download/`
+  (`TrackDownloader` + `MediaStorePublisher` ghi `Music/Onsu` qua MediaStore kèm `IS_PENDING`,
+  ưu tiên container mp4 vì MediaStore từ chối webm — đo thật); `data/auth/`: GoogleAuthManager
+  (Credential Manager, rơi về WebView khi thiếu cấu hình OAuth) + YouTubeCredentialStore (Keystore);
   `data/scanner/LocalMusicScanner.kt` đọc MediaStore.
-- **3.5 Quyền runtime** `(Đ)`: bảng **9 quyền** trong `app/src/main/AndroidManifest.xml`, giải thích
-  `READ_MEDIA_AUDIO` cho Android 13 trở lên so với `READ_EXTERNAL_STORAGE maxSdkVersion 32`, và vì
-  sao cần `POST_NOTIFICATIONS` cùng `FOREGROUND_SERVICE_MEDIA_PLAYBACK`. Nhớ nhắc `VIBRATE`: đây là
-  quyền duy nhất sinh ra từ module game, và nó là quyền thường (không hỏi runtime) nên không làm
-  phiền người dùng — chi tiết nhỏ nhưng chứng minh nhóm cân nhắc chi phí quyền.
-- **3.6 Khả năng tiếp cận** `(Đ)`, rất hợp tinh thần Ch.3:
-  - Đếm số thật và phân loại, đừng đếm thô: `contentDescription = null` xuất hiện **26 lần** trong
-    `ui/screens/Screens.kt`, **10 lần** trong `ui/components/Components.kt`, **2 lần** trong
-    `game/ui/screens/GameScreens.kt`. Phần lớn là **icon trang trí đặt cạnh text đã có nghĩa** (mũi
-    tên `ChevronRight`, `Folder`, `MusicNote` cạnh tiêu đề) nên `null` là **đúng** theo WCAG — đặt
-    description cho chúng sẽ khiến TalkBack đọc trùng. Chỉ những icon **mang nghĩa mà không có text
-    đi kèm** mới là lỗi thật. Kết luận trung thực này đáng giá hơn một con số to.
-  - Lỗ hổng tiếp cận nghiêm trọng nhất nằm ở phần game và đã phân tích ở mục 4.5: bàn phím 3×3 ở
-    `Components.kt:1268`–`:1305` không có semantics. Đây là chỗ nên dành 3–4 dòng, vì nó ảnh hưởng
-    trực tiếp đến việc **có chơi được hay không**, không chỉ là thiếu nhãn.
-  - Vùng chạm tối thiểu 48×48dp theo slide tr.26–27, kiểm cỡ chữ lớn nhất ở mức 200% theo tr.29.
-  - **Đo** tỷ số tương phản bằng WebAIM cho từng cặp màu thật, trình bày dạng bảng đạt và không đạt
-    ngưỡng 4.5:1 cùng 3:1. Đừng bịa số.
-  - Trạng thái không chỉ báo bằng màu theo tr.33; app đã có `StateSuccess`, `StateWarn`, `StateDanger`
-    kèm chữ.
-  - Dùng `semantics` và `Role` cho điều khiển; kiểm phản hồi bằng TalkBack.
-- **3.7 Trạng thái hệ thống** `(Đ)`, khớp mục 04 của Ch.3:
-  - Phản hồi 5 trạng thái Idle, Pressed, Loading, Success, Failure theo tr.36–37; app đã dùng
-    `CircularProgressIndicator` ở `ui/screens/Screens.kt:447`, `ui/screens/Screens.kt:555`,
-    `ui/screens/Screens.kt:1710` và `PullToRefreshBox` ở `ui/screens/Screens.kt:459`,
-    `ui/screens/Screens.kt:513`.
-  - Chọn spinner hay skeleton theo thời gian chờ theo tr.38–39; app đang dùng spinner, nêu lý do.
-  - **Trạng thái rỗng và lỗi**: mô tả màn hàng đợi trống có tiêu đề, mô tả và nút hành động, tag
-    `main_empty_state` ở `ui/screens/Screens.kt:430`; nhánh offline có empty state riêng
-    (`WifiOff` + thông điệp) và phần game có `gameNoSongs` / `gameNoMatches` / `gameNoOnlineSongs`
-    (`GameScreens.kt:334`–`:339`) cùng `gameNoScores` cho bảng điểm trống (`:1114`). Bốn nhánh rỗng
-    khác nhau cho bốn nguyên nhân khác nhau — đây đúng là điều Ch.3 tr.40 yêu cầu.
-  - Chế độ tối: chứng minh "dark mode là một theme, không phải đảo màu" theo tr.42–43 bằng bảng màu
-    sáng và tối trong `ui/theme/MusicStyles.kt`.
-- **3.8 Module game — Auditsu!** `(Đ)`, viết thành mục riêng vì đây là khối lượng lớn nhất của commit
-  mới: **15 file, 2.568 dòng Kotlin** trong `game/` (trong đó `GameScreens.kt` 1.237 dòng). Đừng dùng
-  con số +7.586 của commit — nó gồm cả launcher icon, theme, test và tài liệu.
-  - **Kiến trúc tách lớp**: `game/chart/` (sinh và lưu chart), `game/engine/` (máy trạng thái, chấm
-    điểm, xếp hạng), `game/timing/` (đồng hồ), `game/audio/` (âm thanh), `game/haptics/` (rung),
-    `game/ui/` (màn hình). Toàn bộ `engine`, `chart`, `audio/GameSoundSynth` là **hàm thuần, không
-    phụ thuộc Android** → test được trên JVM thường, đây là điểm kỹ thuật đáng khoe nhất.
-  - **`GameStateMachine`** (295 dòng) là máy trạng thái không có side effect, nhận `elapsedMs` từ
-    ngoài vào. Vòng đời: `IDLE → ARROWS → BEAT_SWEEP → PHRASE_RESULT → …  → FINISHED`, có nhánh
-    `MISS` khi sai, hết giờ hoặc hết chỗ. Vẽ sơ đồ trạng thái này vào báo cáo.
-  - **Bốn màn và cách chúng nối vào** (`AppScreen`): `GAME_SETUP` → `GAME_LOADING` → `GAME_PLAY` →
-    `GAME_RESULTS`, tất cả **ẩn bottom nav** (`MainActivity.kt:894`–`:899` chỉ hiện nav khi không
-    thuộc nhóm này) để người chơi không bấm nhầm sang tab khác giữa ván. Chỉ `GAME_SETUP` nằm dưới
-    tab Game; ba màn còn lại là màn xếp chồng.
-  - **Giữ nhịp bằng một State riêng**: `frameMs` là `State<Double>` được **chỉ một** composable
-    `LiveBeatBar` đọc, nên thanh nhịp chạy 60 Hz mà bàn phím, hàng mũi tên và HUD **không recompose**
-    theo từng khung hình (`GameScreens.kt:680`–`:682`). Đây là chi tiết tối ưu đáng nêu vì nó giải
-    thích tại sao game không giật trên máy yếu.
-  - **Âm thanh dùng `onPress`, không dùng `onClick`**: `Modifier.gameTap` bắt `detectTapGestures`
-    `onPress` và đọc `System.nanoTime()` **ngay trong sự kiện xuống** (`Components.kt:1151`–`:1158`).
-    Dùng `onClick` sẽ cộng thêm độ trễ nhận dạng chạm, đủ để phá cửa sổ ±45 ms. Giải thích được điều
-    này là điểm cộng lớn khi bảo vệ.
-  - **`GameClock`** dùng `Choreographer` + `System.nanoTime()`, **cố tình không dùng**
-    `PlayerConnection` (vì nó poll 250 ms, quá thô cho cửa sổ ±45 ms). Tạm dừng là *re-anchor* đồng
-    hồ chứ không cộng dồn delta → không bị trôi. Đây là câu trả lời rất tốt nếu hội đồng hỏi "sao
-    không tái dùng code player".
-  - **Sinh chart tất định**: `ChartGenerator` băm `songId|difficulty|CHART_VERSION` bằng FNV-1a 64
-    bit → cùng bài, cùng độ khó luôn ra cùng chart. `CHART_VERSION = 4`, số cụm 12–240 theo độ dài
-    bài. Chart được **lưu vào Room ngay lần đầu** nên đổi metadata file về sau không làm điểm cũ
-    mất tính so sánh.
-  - **Định dạng lưu chart tự chế**: chuỗi `v4;4000;190;0,7R,2,5@900;...` encode/decode thủ công, lý do
-    ghi rõ trong code là *"no serialization library is available on this project's classpath"*. Nêu
-    đây như một trade-off có ý thức.
-  - **Chấm điểm kiểu DDR/ScoreV2**: hệ số combo `1 + min(combo,10)×0.1`, chuẩn hoá sao cho **full
-    combo hoàn hảo = đúng 1.000.000** bất kể bài dài hay ngắn. Giải thích vì sao một bài 12 cụm và
-    bài 240 cụm vẫn so sánh được. Có cả `liveScore()` cho HUD chạy dần từ 0 lên.
-  - **Xếp hạng SS/S/A/B/C/D** với quy tắc *"≥95% mà có MISS thì rơi xuống A"* (`GameRank.kt`).
-  - **Âm thanh tổng hợp tại chỗ**: `GameSoundSynth` sinh PCM 16-bit mono 44.1 kHz bằng sin/exp/tanh,
-    không có file asset nào. Nêu lợi ích: APK nhẹ, kết quả giống nhau mọi thiết bị, test được trên JVM.
-  - **Phản hồi rung**: `GameHaptics` bọc sau interface để test inject fake, không bao giờ chạm
-    vibrator thật.
-  - **Bảng điểm theo bài**: `game_scores` + `GameScoreDao.topScores()` lọc theo `chartVersion` hiện
-    hành, nên điểm của chart cũ vẫn còn nhưng không còn tranh hạng.
-- **3.9 Chế độ giao diện hai chế độ**: `AppThemeMode` (DARK/LIGHT) trong `settings/AppPreferences.kt`,
-  có **migration từ giá trị `SYSTEM` cũ** sang DARK/LIGHT dựa theo `uiMode` lúc nâng cấp
-  (`AppPreferences.kt:38`). Đây là ví dụ tốt về "state phải phục hồi được", đúng tinh thần Ch.3.
-- **3.10 Đa ngôn ngữ**: `i18n/AppStrings.kt` tách chuỗi Việt và Anh, nêu cách chọn ngôn ngữ. Nhấn
-  mạnh: **game cũng được dịch đầy đủ** (`navGame` = "Game" / "Trò chơi", `AppStrings.kt:430` và
-  `:652`) chứ không phải chuỗi hardcode — chi tiết nhỏ nhưng thể hiện tính nhất quán.
+- **3.5 Quyền runtime** `(Đ)`: bảng quyền trong `AndroidManifest.xml`, giải thích `READ_MEDIA_AUDIO`
+  (Android 13+) so với `READ_EXTERNAL_STORAGE maxSdkVersion 32`, vì sao cần `POST_NOTIFICATIONS` +
+  `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, và `VIBRATE` là quyền duy nhất của module game (quyền thường,
+  không hỏi runtime).
+- **3.6 Khả năng tiếp cận** `(Đ)`: đếm và phân loại `contentDescription = null` (phần lớn là icon
+  trang trí cạnh text đã có nghĩa → `null` là **đúng** theo WCAG); chỉ icon mang nghĩa không có text
+  mới là lỗi thật. Lỗ hổng nghiêm trọng nhất: bàn phím 3×3 của game không có semantics (mục 4.5).
+  Vùng chạm 48×48dp, chữ 200%, tỷ lệ tương phản đo bằng WebAIM (bảng ở 2.10), trạng thái không chỉ
+  báo bằng màu. **Số đếm phải lấy lại sau các commit 29/11** — đừng dùng số của bản v1.
+- **3.7 Trạng thái hệ thống** `(Đ)`: spinner/skeleton theo thời gian chờ; trạng thái rỗng và lỗi có
+  tiêu đề + mô tả + nút hành động; nhánh offline riêng; game có 4 empty state cho 4 nguyên nhân
+  (`gameNoSongs` / `gameNoMatches` / `gameNoOnlineSongs` / `gameNoScores`); dark mode là một theme,
+  không phải đảo màu (bảng token 2.10). Thêm trạng thái lỗi phát: banner lỗi trong queue + tự skip
+  có giải thích.
+- **3.8 Module game — Onsu!** `(Đ)`: **giữ nguyên toàn bộ nội dung bản v1** (vẫn chính xác): kiến
+  trúc tách lớp `game/` (15 file / 2.575 dòng), `GameStateMachine` không side effect, `frameMs` tách
+  state để 60 Hz không kéo recompose, `gameTap` bắt `onPress` + `nanoTime` (không `onClick` — độ trễ
+  phá cửa sổ ±45 ms), `GameClock` dùng Choreographer cố tình không tái dùng PlayerConnection, chart
+  sinh tất định FNV-1a + khoá `(songId, difficulty, chartVersion)`, định dạng lưu tự chế (trade-off
+  có chủ đích), chấm điểm chuẩn hoá full combo = 1.000.000, rank SS–D với quy tắc ≥95%-có-MISS-rơi-A,
+  `GameSoundSynth` PCM không asset, `GameHaptics` bọc interface để test. Chỉ lưu ý: đổi tên
+  "Auditsu!" → "Onsu!" (đã rename thương hiệu sau bản v1).
+- **3.9 Giao diện hai chế độ + đa ngôn ngữ + guest mode**: `AppThemeMode` DARK/LIGHT có migration từ
+  `SYSTEM` cũ; `AppStrings.kt` 2 locale đầy đủ (kể cả game — `navGame` = "Game"/"Trò chơi"); guest
+  mode không ghi hồ sơ, dữ liệu khoá theo `ownerId = guest`.
 
 ---
 
 ## Chương 4 — Kiểm thử và đánh giá (4–5 trang)
 
-- **4.1 Kiểm thử tự động** `(Đ)`: **30 file test, 201 `@Test`** trong `app/src/test/java/com/onsu/`,
-  trong đó **126 test (63%) thuộc `com/onsu/game/`** — con số này nên đưa lên đầu mục để chứng minh
-  khối lượng kiểm thử, đừng chỉ liệt kê tên file.
-  - Nhóm nghe nhạc: `QueueScoringTest` (17), `QueueReconcilerTest` (8), `DownloadTest` (10),
-    `LocalAudioTest` (10), `GoogleIdTokenParserTest` (5), `AccountIsolationTest` (3),
-    `MigrationTest` (1), `BottomOverscrollRefreshTest` (5).
-  - Nhóm game: `GameStateMachineTest` (16), `ChartGeneratorTest` (16), `GameSetupFlowTest` (14),
-    `ScoreCalculatorTest` (12), `PinnedRandomTest` (11), `GameScoreRankTest` (8),
-    `GameResultsRankUiTest` (8), `GameClockTest` (7), `GameSoundSynthTest` (7), `GameSongPoolTest` (7),
-    `GameScoreDaoTest` (7), `JudgmentTest` (6), `GameInputTapTest` (4), `GameMigrationTest` (2).
-  - Ba ca đáng kể trong báo cáo: `GameStateMachineTest` phủ toàn bộ chuyển trạng thái mà không cần
-    thiết bị; `GameInputTapTest` khoá lại đúng lỗi `pointerInput` đóng băng `enabled` ở lần compose
-    đầu (xem `Components.kt:1141`–`:1148`); `AccountIsolationTest` chứng minh dữ liệu tách theo tài
-    khoản. Dán lệnh `./gradlew test` và ảnh báo cáo HTML.
-  - Nêu rõ **giới hạn**: đây là unit + Robolectric, chưa có Espresso/instrumented test trên thiết bị
-    thật, nên phần cứng (rung, `AudioTrack`, `Choreographer`) chỉ được kiểm bằng interface giả.
-- **4.2 Kiểm thử thủ công**: bảng test case có mã TC, bước, kết quả mong đợi, kết quả thực tế, đạt.
-  Bắt buộc có nhóm TC cho game: chọn bài → chọn độ khó → start → pause → thoát giữa ván → replay →
-  xoay màn hình giữa ván.
-- **4.3 Kiểm thử khả năng dùng được** `(Đ)`, bám slide Ch.2 tr.34–35:
-  - Moderated với 5–8 bạn, mô tả phiên và câu hỏi "bạn vừa chờ điều gì ở đây".
-  - Unmoderated: giao cùng nhiệm vụ qua công cụ, đo **tỷ lệ hoàn thành**, **thời gian làm bài**,
-    **tỷ lệ chạm hụt**.
-  - Cho số liệu thật, kèm ảnh heatmap nếu có.
-- **4.4 Đánh giá theo heuristic Nielsen**: bảng 10 heuristic, mỗi dòng ghi *đạt / không đạt* kèm minh
-  chứng là đường dẫn code hoặc ảnh chụp. Hai ca nên chọn vì có bằng chứng rõ:
-  - *Hiện trạng hệ thống (#1)* — không đạt một phần: toàn bộ app **không có skeleton** (đếm được 0
-    lần xuất hiện `skeleton`/`shimmer` trong `app/src/main`), chỉ có `CircularProgressIndicator`.
-  - *Phòng lỗi (#5)* — không đạt: `toggleDownload()` xoá bản tải **ngay khi chạm**, chỉ báo bằng
-    toast sau khi xoá xong (`MainActivity.kt:432`–`:441`), không có bước xác nhận.
-  - Đối chiếu nội bộ cho thấy nhóm đã biết làm đúng: `GameQuitDialog` (`GameScreens.kt:1200`) có hỏi
-    lại trước khi bỏ ván. Cùng là hành động phá huỷ mà hai chỗ xử lý khác nhau — nêu sự thiếu nhất
-    quán này, hội đồng sẽ đánh giá cao vì nó chứng minh nhóm tự soi lại mình.
-- **4.5 Áp dụng bộ 4 thấu kính** `(Đ)`, mục này trùng format bài *Knowledge check* của thầy nên rất
-  nên có: lập **một bảng lớn 5 màn × 4 thấu kính**, mỗi ô một vấn đề kèm *dẫn chứng* và *một giải
-  pháp cụ thể*. Bốn vấn đề dưới đây đã kiểm chứng trực tiếp trong source, dùng được ngay:
-  - *Access* — **bàn phím 3×3 không tồn tại với TalkBack**. `DirectionPad` vẽ mũi tên bằng
-    `Text("↑")` xoay và bắt chạm bằng `Modifier.gameTap` (`pointerInput` + `detectTapGestures`,
-    `Components.kt:1151`, `:1268`–`:1305`). Không có `contentDescription`, không có `Role.Button`,
-    không có hành vi `onClick` trong semantics → trình đọc màn hình bỏ qua cả 9 phím, người khiếm thị
-    **không thể chơi**. Giải pháp: `Modifier.semantics { contentDescription = ...; role = Role.Button; onClick { ...; true } }`.
-  - *Component* — **vùng chạm dưới 48 dp**. `GameSourceFilterRow` đặt `.height(40.dp)`
-    (`GameScreens.kt:555`); `DifficultySegmented` cao `48.dp` nhưng trừ `padding(4.dp)` nên vùng chạm
-    thực chỉ còn 40 dp (`Components.kt:1180`, `:1183`). Cả hai vi phạm ngưỡng 48 dp ở Ch.3 tr.26 —
-    trích đúng số đo, đừng nói chung chung.
-  - *State* — **xoay màn hình giữa ván là mất cả ván**. `gameChart` chỉ nằm trong `remember`; manifest
-    không khai báo `configChanges`, nên khi activity bị tạo lại, `MainActivity.kt:1280`–`:1282` đẩy
-    người chơi về `GAME_SETUP` kèm comment *"Process death / rotation lost the in-memory chart"*.
-    Giải pháp: giữ chart trong `ViewModel`/`SavedStateHandle`, hoặc khoá dọc trong lúc chơi.
-  - *Flow* — **hành động phá huỷ chạy ngay, không có bước chặn** (xem 4.4, `MainActivity.kt:432`).
-  - Ghi chú trình bày: mỗi vấn đề nên có ảnh chụp hoặc trích code 5–8 dòng; đừng mô tả bằng lời.
-- **4.6 Kết quả và giới hạn** `(Đ)`: đây là mục ăn điểm nhất của chương, làm theo hướng **bảng
-  trước/sau** thay vì khoe "app chạy được".
-  - *Trước*: `PLAN.md` §0.2 (`:25`–`:36`) ghi 8 lỗi xếp theo mức chặn. Đã kiểm chứng lại từng lỗi
-    trên commit `a5ed270` và **cả 8 đều đã xử lý** — dùng đúng bảng này làm cột "trước":
+- **4.1 Kiểm thử tự động** `(Đ)`: **41 file test, ~300 `@Test`** (chạy
+  `./gradlew :app:testDebugUnitTest -I roboinit.gradle` để lấy số chính xác — README ghi 299 thời
+  điểm trước, đã thêm test mới). Nhóm mới đáng kể nhất:
+  - `YouTubeAuthHeadersTest` — khoá chữ ký `SAPISIDHASH` theo origin (lỗi 401 thật khi đăng nhập)
+    và cơ chế hấp-thu cookie xoay vòng;
+  - `YouTubeDataSourceTest` / `YouTubeRadioParserTest` / `YouTubeAuthHeadersTest` — toàn bộ test
+    bằng Interceptor giả lập server, **không có byte nào ra khỏi máy**;
+  - `PlayEventMigrationTest` / `MigrationTest` — replay migration Room thật từ DB version cũ;
+  - `PreWarmPolicyTest` — hợp đồng chọn bài pre-warm.
+  Nêu rõ **giới hạn**: unit + Robolectric, chưa có Espresso/instrumented; phần cứng (rung, AudioTrack,
+  Choreographer) chỉ kiểm bằng interface giả.
+- **4.2 Kiểm thử thủ công**: bảng test case có mã TC, bước, kết quả mong đợi/thực tế, đạt. Bắt buộc
+  có nhóm TC cho: onboarding → PAUSED (không tự phát), bấm bài → phát, skip liên tục, tải về → phát
+  offline, đăng nhập → vẫn phát, đăng xuất → dọn sạch, xoay máy giữa search.
+- **4.3 Kiểm thử khả năng dùng được** `(Đ)`, bám slide Ch.2 tr.34–35: moderated 5–8 bạn +
+  unmoderated đo tỷ lệ hoàn thành / thời gian / tỷ lệ chạm hụt. Không bịa số.
+- **4.4 Đánh giá theo heuristic Nielsen**: bảng 10 heuristic, mỗi dòng đạt/không đạt kèm dẫn chứng
+  đường dẫn code hoặc ảnh. Giữ các ca của bản v1 (skeleton thiếu, xoá download không hỏi lại) —
+  **kiểm tra lại từng ca sau các commit 29/11 rồi mới kết luận**.
+- **4.5 Áp dụng bộ 4 thấu kính** `(Đ)`: bảng lớn 5 màn × 4 thấu kính, mỗi ô một vấn đề kèm dẫn
+  chứng + một giải pháp cụ thể. Các ca của bản v1 (bàn phím 3×3 thiếu semantics; vùng chạm 40 dp;
+  xoay máy mất ván game; hành động phá huỷ không chặn) — **vẫn còn tồn tại**, dùng được ngay; trích
+  lại số dòng mới.
+- **4.6 Kết quả và giới hạn** `(Đ)` — trình bày theo hướng **bảng trước/sau**, hai vòng:
+  - *Vòng 1 (trước → sau)*: 8 lỗi chặn của `PLAN.md:25`–`:36` — **đã xử lý hết** (giữ nguyên bảng
+    của bản v1: B1 playlist 1 bài → `getNextPosition()`; B2 dừng ở bài 20 → QueueReconciler; B3/B4
+    phiên nghe → save/restore; B5 quét 2 lần → một hàm dùng chung; B6 lệch index → hàm thuần + test;
+    B7 3.660 dòng code chết → xoá; B8 dependency thừa → dọn).
+  - *Vòng 2 (29/11 — vòng "không phát được nhạc")*: triệu chứng "bấm phát không có nhạc / chết giữa
+    bài / đăng nhập xong mất phát". Gốc lỗi theo nhóm + bản sửa:
 
-    | Mã | Lỗi gốc | Bằng chứng đã sửa |
-    |---|---|---|
-    | B1 | Playlist chỉ giữ 1 bài | `addTrackToPlaylist()` gọi `dao.getNextPosition()` thay vì hằng `0` |
-    | B2 | Hết 20 bài là dừng phát | `QueueReconciler.kt` nối queue ↔ player, có `QueueReconcilerTest` (8 test) |
-    | B3 | Không lưu được phiên nghe | `savePlaybackSession()` ở `MainActivity.kt:848`, chạy trong `appScope` |
-    | B4 | Restore session bỏ dở | `restorePlaybackSession()` ở `MainActivity.kt:776` |
-    | B5 | Quét MediaStore + Audius 2 lần | `refreshLocalAudio()` nay là một hàm dùng chung, chỉ gọi khi có quyền hoặc khi vào tab Local (`MainActivity.kt:529`, `:679`, `:683`) |
-    | B6 | `syncQueue` lệch index | tách thành hàm thuần, có test |
-    | B7 | ~3.660 dòng code chết `com.example` | thư mục đã xoá |
-    | B8 | Dependency thừa | `app/build.gradle.kts` đã dọn retrofit/moshi/media3-ui/firebase-ai |
+    | Nhóm | Gốc lỗi | Bản sửa | Cách verify |
+    |---|---|---|---|
+    | Phát | URL resolve không ghi ngược queue → pre-warm không bao giờ chọn được bài; player đệm bài kế gặp URI rỗng → `ERROR_CODE_IO_FILE_NOT_FOUND` | `QueueManager.updateResolvedTrack` + mọi đường resolve ghi ngược; `prepareWhenResolvable` hoãn prepare; service tự cứu item rỗng tại chỗ | emulator: skip tức thì, tự chuyển bài 0 lỗi (bản cũ nổ đúng lỗi trong logcat) |
+    | Phát | Vá media item bằng index trần khi queue đã đổi → phát sai bài, thậm chí crash | guard bounds + mediaId ở cả 4 đường vá | test + bấm nhanh 2 bài |
+    | YouTube | Cookie đăng nhập bị gắn vào request lấy stream + SAPISIDHASH lệch origin → 401 cả ba client | stream client luôn ẩn danh; origin theo host; hấp-thu cookie xoay vòng | probe bảng client + test headers |
+    | Tìm kiếm | Resolve toàn bộ danh sách trước khi phát → delay, bấm 2-3 lần | chỉ resolve bài được bấm | đo ~5s bấm-phát |
+    | UX | Onboarding tự phát nhạc; xoay máy mất màn hình; crash key trùng search | autoPlay=false + playWhenReady gate; rememberSaveable; dedupe | emulator |
+    | Auth | ownerId theo tên hiển thị → trộn thư viện; đăng xuất bị "hồi sinh" cookie | ownerId theo email; đổi thứ tự disconnect; reset session khi đổi owner | review + test |
 
-  - *Sau*: bảng chỉ số đạt được, đều là số đếm được từ repo — 9 bảng Room ở DB version 5, 5 tab điều
-    hướng, 14 màn hình, 201 `@Test` trên 30 file, 2 bộ design token, 2 ngôn ngữ.
-  - *Còn tồn tại* (liệt kê thật, không giấu — mỗi dòng đã có dẫn chứng ở 4.4/4.5): `DirectionPad`
-    không có semantics cho TalkBack; xoay màn hình giữa ván làm mất ván; hai vùng chạm chỉ 40 dp; xoá
-    bản tải không hỏi lại; toàn app không có skeleton; chưa có UI xoá playlist dù repository đã có
-    `deletePlaylist()`; chưa có instrumented test.
-  - Câu chốt nên viết: nhóm không chỉ liệt kê lỗi mà **đóng được cả 8 lỗi chặn**, và cái còn lại là
-    vấn đề thiết kế đã nhận diện được chứ không phải lỗi chưa biết.
+  - *Còn tồn tại* (liệt kê thật): bàn phím 3×3 thiếu semantics; xoay máy mất ván game; vùng chạm
+    40 dp; xoá download không hỏi lại; chưa có skeleton; file `.part` mồ côi khi app chết giữa lúc
+    tải; client version InnerTube đóng băng (YouTube siết thì search trả rỗng lặng lẽ); Google đôi
+    khi chặn WebView đăng nhập ("browser not secure"); chưa có instrumented test.
+  - Câu chốt: hai vòng sửa — vòng 1 đóng 8 lỗi chặn kiến trúc, vòng 2 đóng 1 P0 + 9 P1 phát hiện
+    bằng **review có phương pháp** (4 hướng độc lập) và **đo đạc** (probe + logcat), cái còn lại là
+    nhận diện được chứ không phải lỗi chưa biết.
 
 ---
 
 ## Kết luận và hướng phát triển (1 trang)
 
-- Kết luận theo từng mục tiêu đã nêu ở phần mở đầu, nói rõ cái nào đạt, cái nào chưa. Nhớ nhắc mục
-  tiêu **mini-game** vì nó là hạng mục lớn thứ hai của sản phẩm, không phải phần phụ.
-- Hướng phát triển, chia hai nhóm cho gọn:
-  - *Cho phần nhạc*: nguồn YouTube đã nghiên cứu sẵn ở `README-YOUTUBE.md` (InnerTube + client
-    `VISIONOS`), lời bài hát đồng bộ, đồng bộ đa thiết bị, widget, Android Auto.
-  - *Cho phần game*: sinh chart từ chính nguồn YouTube vừa thêm, bảng xếp hạng trực tuyến thay cho
-    bảng điểm cục bộ, chế độ hai người cùng thiết bị, chia sẻ ảnh kết quả.
-- Bài học kỹ thuật: tách hàm thuần để test (nhờ vậy 126 test game chạy được trên JVM, không cần
-  thiết bị), cache URL theo hạn dùng, luôn có nguồn dự phòng, và **dùng chung tầng dữ liệu mà không
-  buộc hai module phụ thuộc nhau**.
+- Kết luận theo từng mục tiêu ở phần mở đầu, nói rõ đạt/chưa. Nhắc mini-game là hạng mục lớn thứ
+  hai, không phải phần phụ.
+- Hướng phát triển:
+  - *Nhạc*: OAuth đã verify (refresh token dài hạn), poToken/BotGuard phòng bot-check dài hạn, màn
+    album/nghệ sĩ, lời bài hát đồng bộ, Android 13 media-resumption (`exported=true` cho
+    MediaSessionService), widget, Android Auto.
+  - *Game*: sinh chart từ nguồn YouTube (đã làm nền), bảng xếp hạng trực tuyến, hai người cùng máy,
+    chia sẻ ảnh kết quả.
+- Bài học kỹ thuật: đo API trước khi code (probe InnerTube), tách hàm thuần để test, ghi ngược state
+  resolved về đúng nguồn sự thật (queue), guard index+mediaId cho mọi thao tác bất đồng bộ, cookie
+  phiên phải mã hoá và loại trừ khỏi backup, luôn có đường dự phòng (cache hit → repair → skip).
 
 ## Tài liệu tham khảo
 
-- Material Design 3 ở `m3.material.io`, Apple HIG, Android Developers ở `developer.android.com/design`,
-  W3C WAI ở `w3.org/WAI`, đúng mục Further reading ở Ch.3 tr.48.
-- Android Jetpack gồm Room và Media3/ExoPlayer, Kotlin cùng Compose, RFC 6749 và OpenID Connect cho
-  Google Sign-In.
-- Riêng cho game, trích thêm: tài liệu `Choreographer` và *frame pacing* của Android, hướng dẫn
-  `AudioTrack` cho PCM thô, và chuẩn chấm điểm **DDR ScoreV2** (nêu nguồn bạn thật sự đọc, đừng trích
-  chung chung "theo tài liệu").
-- Bài báo khoa học đã dùng thì trích theo IEEE hoặc APA, thống nhất một kiểu.
+- Material Design 3 (`m3.material.io`), Apple HIG, Android Developers design, W3C WAI — đúng mục
+  Further reading Ch.3 tr.48.
+- Android Jetpack: Room, Media3/ExoPlayer, Compose; Kotlin coroutines.
+- YouTube InnerTube: tài liệu ngược (reverse-engineering) của nhóm — `docs/HUONG-DAN-YOUTUBE.md`,
+  tham chiếu kỹ thuật mở: yt-dlp, NewPipe, `ytmusicapi` (ghi đúng nguồn thật sự đọc).
+- Chuẩn chấm điểm DDR ScoreV2 cho game (ghi nguồn thật), tài liệu `Choreographer`/frame pacing,
+  `AudioTrack` PCM.
+- Trích kiểu IEEE hoặc APA, thống nhất một kiểu.
 
 ## Phụ lục
 
-- Ảnh chụp màn hình đầy đủ, bảng test case, các đoạn code chủ chốt ở `player/QueueReconciler.kt`,
-  `scoring/ScoringEngine.kt`, `data/download/TrackDownloader.kt`, `game/engine/GameStateMachine.kt`,
-  `game/chart/ChartGenerator.kt`, kèm hướng dẫn chạy dự án và cấu hình `.env`. Đính kèm
-  `README-AUTH.md` và `README-YOUTUBE.md`.
-- Nên có thêm **bảng ánh xạ 9 bảng Room** (`playback_session`, `liked_tracks`, `playlists`,
-  `playlist_items`, `downloaded_tracks`, `taste_profile`, `users`, `game_charts`, `game_scores`) kèm
-  khoá chính và mục đích — hội đồng hay hỏi "dữ liệu lưu ở đâu".
+- **A. Bảng đo đạc InnerTube**: ma trận 13 client (status, tail-probe 206/403, cipher, pot token) —
+  chạy lại bằng `python tools/yt_clients3.py dQw4w9WgXcQ` (script đã commit vào repo).
+- **B. Bảng lỗi P0/P1 của vòng 29/11**: triệu chứng → gốc lỗi → file:line bản sửa → cách verify
+  (nguồn: `docs/HUONG-DAN-YOUTUBE.md` mục 11).
+- **C. Hướng dẫn build & test**: subst P: (path tiếng Việt), JDK 23 tại `C:\onsu-tools\jdk-23`,
+  SDK `C:\onsu-tools\android-sdk`, `local.properties`, lệnh test offline `-I roboinit.gradle`,
+  lệnh build APK release (keystore).
+- **D. Bảng ánh xạ 10 bảng Room** kèm khoá chính và mục đích — hội đồng hay hỏi "dữ liệu lưu ở đâu".
+- Ảnh chụp đầy đủ, bảng test case, đoạn code chủ chốt (`player/QueueReconciler.kt`,
+  `data/remote/YouTubeMusicSource.kt`, `game/engine/GameStateMachine.kt`), đính kèm
+  `README-AUTH.md` + `README-YOUTUBE.md`.
 
 ---
 
 ## Ghi chú dàn dựng
 
-- Mỗi hình phải có số và caption, mỗi bảng có số. Hội đồng rất để ý chỗ này.
-- Ưu tiên ảnh chụp từ thiết bị thật hơn ảnh dựng trong Figma.
-- Ảnh chụp **phải phủ cả 5 tab**, không chỉ 3 tab nhạc: Discover, Library, Search, Settings, **Game**.
-  Thiếu tab Game là người đọc thấy ngay báo cáo không khớp sản phẩm.
-- Game cần bộ ảnh riêng: Setup (2 bước) → Loading → Play (4 hướng và 8 hướng) → Pause → Results →
-  Quit dialog. Kèm **sơ đồ trạng thái `GameStateMachine`** vẽ lại bằng draw.io, đừng dán code.
-- Đừng chụp màn hình **giữa** ván bằng cách xoay máy — sẽ mất ván và ảnh sẽ là màn Setup.
-- **Không bịa số liệu**: khảo sát, tỷ lệ tương phản, tỷ lệ hoàn thành nhiệm vụ đều phải là số đo được.
+- Mỗi hình có số + caption, mỗi bảng có số. Hội đồng để ý chỗ này.
+- Ưu tiên ảnh từ thiết bị/emulator thật hơn ảnh dựng Figma.
+- Ảnh phải phủ đủ 5 tab: Discover, Library, Search, Settings, Game. Thiếu tab nào, người đọc thấy
+  ngay báo cáo không khớp sản phẩm.
+- Game cần bộ ảnh riêng: Setup → Loading → Play (4 hướng và 8 hướng) → Pause → Results → Quit
+  dialog, kèm **sơ đồ trạng thái `GameStateMachine`** vẽ draw.io, đừng dán code.
+- Đăng nhập cần bộ ảnh riêng: màn AUTH → WebView thấy `accounts.google.com` → về app thấy tên
+  tài khoản (chứng minh luồng kín).
+- **Không bịa số liệu**: khảo sát, tỷ lệ tương phản, tỷ lệ hoàn thành, số test — đều phải đo được.
   Thiếu thì ghi "chưa đo" rồi đi đo.
-- Trước khi nộp, chạy `git status` trong repo: `.graphflow/` là thư mục sinh tự động, thêm vào
-  `.gitignore` chứ đừng để lẫn vào bài nộp.
-- `PLAN.md` và `implementation_plan.md` là note nội bộ vì README gọi chúng là "historical planning
-  notes", đừng đưa vào báo cáo. Chỉ mượn bảng 8 lỗi ở `PLAN.md:25`–`:36` làm cột "trước" cho mục
-  4.6, và nhớ ghi rõ **đã sửa hết** — trích lại một bảng lỗi đã cũ mà không nói kết quả là tự bôi
-  nhọ mình.
+- `PLAN.md` và `implementation_plan.md` là note nội bộ ("historical planning notes"), đừng đưa vào
+  báo cáo. Chỉ mượn bảng 8 lỗi ở `PLAN.md:25`–`:36` làm cột "trước" vòng 1 của mục 4.6, và nhớ ghi
+  rõ **đã sửa hết** — trích bảng lỗi cũ mà không nói kết quả là tự bôi nhọ mình.
+- Số dòng `file.kt:123` phải đối chiếu lại tại thời điểm viết (các commit 29/11 đã dịch chuyển
+  nhiều vị trí) — đừng trích số của bản v1.
+- Chạy `git status` trước khi nộp: artifact sinh tự động (`.graphflow/`, `build/`) phải nằm trong
+  `.gitignore`, đừng để lẫn vào bài nộp.
