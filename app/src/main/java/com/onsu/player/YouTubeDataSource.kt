@@ -128,7 +128,7 @@ class YouTubeDataSource(
  * Chọn nguồn dữ liệu theo host của URL.
  *
  * - `*.googlevideo.com` (YouTube): [YouTubeDataSource] — bounded range.
- * - Mọi host khác (Audius): HTTP client mặc định của Media3, giữ nguyên hành vi cũ.
+ * - Mọi host khác (bài đã tải, `content://` trong máy): HTTP client mặc định của Media3.
  */
 class AdaptiveDataSourceFactory(
     private val fallback: DataSource.Factory,
