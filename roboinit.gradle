@@ -1,0 +1,11 @@
+allprojects {
+    tasks.withType(Test).configureEach {
+        systemProperty 'robolectric.offline', 'true'
+        // Truoc day tro cung 'P:/robo-m2' (o subst ASCII). Cac o ao da bi go vi may
+        // chi co C: va D:, nen tinh duong dan tu thu muc goc cua project.
+        // Neu Robolectric bao loi kieu '%20' / khong mo duoc jar native (do duong
+        // dan co dau cach / dau tieng Viet), tao lai mot o ASCII roi tro vao do.
+        systemProperty 'robolectric.dependency.dir',
+            new File(project.rootDir, 'robo-m2').absolutePath
+    }
+}

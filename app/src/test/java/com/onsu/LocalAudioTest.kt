@@ -76,9 +76,9 @@ class LocalAudioTest {
     @Test
     fun `grant after cached denied scan refreshes device audio without fetching remote again`() = runTest {
         var remoteFetches = 0
-        val repository = MusicRepository(context, fetchRemoteCatalog = {
+        val repository = MusicRepository(context, fetchRemoteCatalog = { _, _ ->
             remoteFetches++
-            (1..85).map { track(it, TrackSource.AUDIUS) }
+            (1..85).map { track(it, TrackSource.YOUTUBE) }
         })
         shadowOf(context as Application).denyPermissions(Manifest.permission.READ_MEDIA_AUDIO)
         assertTrue(repository.loadCandidatePool().none { it.source == TrackSource.LOCAL })
@@ -95,8 +95,8 @@ class LocalAudioTest {
 
     @Test
     fun `revoking permission invalidates the cached device library`() = runTest {
-        val repository = MusicRepository(context, fetchRemoteCatalog = {
-            (1..85).map { track(it, TrackSource.AUDIUS) }
+        val repository = MusicRepository(context, fetchRemoteCatalog = { _, _ ->
+            (1..85).map { track(it, TrackSource.YOUTUBE) }
         })
         assertEquals(5, repository.loadCandidatePool().count { it.source == TrackSource.LOCAL })
         shadowOf(context as Application).denyPermissions(Manifest.permission.READ_MEDIA_AUDIO)
@@ -162,7 +162,8 @@ class LocalAudioTest {
         val remote = (1..130).map { track(it, TrackSource.AUDIUS) }
         val pool = MusicRepository.mergeCandidatePool(local, remote)
         assertEquals(150, pool.count { it.source == TrackSource.LOCAL })
-        assertEquals(100, pool.count { it.source == TrackSource.AUDIUS })
+        // Onsu còn một nguồn online là YouTube, nên hạn mức áp cho mọi nguồn mạng.
+        assertEquals(120, pool.count { it.source == TrackSource.AUDIUS })
         assertTrue(pool.contains(local.last()))
     }
 
@@ -175,6 +176,33 @@ class LocalAudioTest {
             listOf(remote, remote)
         )
         assertEquals(listOf(local, remote), pool)
+    }
+
+    /**
+     * Bài YouTube hợp lệ dù `audioUrl` rỗng: URL phát chỉ lấy được lúc bấm phát.
+     *
+     * Bản trước lọc `audioUrl.isNotBlank()` cho mọi nguồn, nên bài YouTube không bao
+     * giờ vào được pool gợi ý — đây là bug khiến YouTube chỉ dùng được để tìm kiếm.
+     */
+    @Test
+    fun `youtube tracks without a resolved audio URL still enter the pool`() {
+        val yt = track(1, TrackSource.YOUTUBE).copy(audioUrl = "", sourceId = "dQw4w9WgXcQ")
+        val pool = MusicRepository.mergeCandidatePool(emptyList(), listOf(yt, yt))
+        assertEquals(listOf(yt), pool)
+    }
+
+    @Test
+    fun `youtube track with neither a URL nor a source id is dropped`() {
+        val broken = track(1, TrackSource.YOUTUBE).copy(audioUrl = "", sourceId = "")
+        val pool = MusicRepository.mergeCandidatePool(emptyList(), listOf(broken))
+        assertTrue(pool.isEmpty())
+    }
+
+    @Test
+    fun `local track with a blank URI is dropped`() {
+        val broken = track(1, TrackSource.LOCAL).copy(audioUrl = "")
+        val pool = MusicRepository.mergeCandidatePool(listOf(broken), emptyList())
+        assertTrue(pool.isEmpty())
     }
 
     class AudioProvider : ContentProvider() {

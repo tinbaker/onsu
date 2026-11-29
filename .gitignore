@@ -35,3 +35,17 @@ google-services.json
 # Ngoại lệ: khoá debug dùng chung để mọi máy clone có cùng SHA-1 như trong
 # README-AUTH.md. Chỉ dùng cho bản debug (mật khẩu "android"), KHÔNG ký release.
 !debug.keystore
+
+# ==== Chạy test trên máy có dấu cách trong tên user ====
+# Robolectric encode khoảng trắng trong đường dẫn home thành %20 nên không mở
+# được jar native. Cache jar + init script trỏ sang ổ ASCII là workaround cục
+# bộ, không thuộc về repo. Chi tiết: docs/HUONG-DAN-YOUTUBE.md mục 10.4
+/robo-m2/
+/roboinit.gradle
+/qa-results-baseline/
+/build_test.log
+/build_assemble.log
+
+# Metadata của công cụ AI, không phải mã nguồn
+/.graphflow/
+/KEYSTORE-INFO.txt

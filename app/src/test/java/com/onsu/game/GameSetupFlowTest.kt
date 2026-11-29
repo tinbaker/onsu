@@ -98,11 +98,11 @@ class GameSetupFlowTest {
     }
 
     @Test
-    fun `title is the Auditsu brand`() {
+    fun `title is the Onsu brand`() {
         render()
         composeRule.onNodeWithTag("game_title")
             .assertExists()
-            .assertTextContains("Auditsu!", substring = true)
+            .assertTextContains("Onsu!", substring = true)
     }
 
     @Test

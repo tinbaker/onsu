@@ -35,7 +35,7 @@ class AccountIsolationTest {
     @Before
     fun setup() {
         val context: Context = ApplicationProvider.getApplicationContext()
-        repository = MusicRepository(context, fetchRemoteCatalog = { emptyList() })
+        repository = MusicRepository(context, fetchRemoteCatalog = { _, _ -> emptyList() })
     }
 
     @Test

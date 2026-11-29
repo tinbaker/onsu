@@ -21,8 +21,12 @@ local files into recommendations**.
 - English UI by default, Vietnamese switchable in Settings; Dark / Light
   theme persisted in `AppPreferences`.
 - Playback via Media3 / ExoPlayer behind a `MediaSessionService`.
-- **Auditsu!**, a rhythm mini-game: deterministic per-song charts, live score, SS–D grading, per-song leaderboards, synthesized hit sounds and optional beat vibration.
-- 201 unit tests covering queue scoring, account isolation, DB migration, downloads, chart generation and game scoring.
+- **YouTube as a second online source**: search the InnerTube API and stream from
+  `googlevideo` through a chunked (bounded-range) `DataSource`, resolving playable
+  URLs on demand. Search-only by design — it never feeds the recommendation pool.
+  See [README-YOUTUBE.md](README-YOUTUBE.md) and [docs/HUONG-DAN-YOUTUBE.md](docs/HUONG-DAN-YOUTUBE.md).
+- **Onsu!**, a rhythm mini-game: deterministic per-song charts, live score, SS–D grading, per-song leaderboards, synthesized hit sounds and optional beat vibration.
+- 299 unit tests covering queue scoring, account isolation, DB migration, downloads, chart generation, game scoring and the YouTube data source.
 
 ## Requirements
 
@@ -97,7 +101,7 @@ them.
 | `data/`                                      | Room entities/DAOs, repository, Audius API, MediaStore scanner, downloads, auth |
 | `scoring/`                                   | Taste scoring and `QueueManager` (paging + refresh)                             |
 | `player/`                                    | MediaSessionService, ExoPlayer bridge, queue reconciler                         |
-| `game/`                                      | Auditsu! engine (charts, timing, scoring), screens, audio synth, haptics        |
+| `game/`                                      | Onsu! engine (charts, timing, scoring), screens, audio synth, haptics           |
 | `ui/`, `i18n/`, `settings/`, `ui/theme/`     | Compose screens, strings, preferences, palette                                  |
 | `firebase/functions/`                        | Optional Cloud Function for email OTP (unused by default)                       |
 
@@ -105,6 +109,11 @@ them.
 
 - Track metadata and streams: [Audius](https://audius.co) discovery API
   (`/v1/tracks/trending`).
+- YouTube search and audio streams: YouTube's internal InnerTube API
+  (`/youtubei/v1/search`, `/youtubei/v1/player`). Not an official API — see
+  [docs/HUONG-DAN-YOUTUBE.md](docs/HUONG-DAN-YOUTUBE.md) for the verified mechanism
+  and its known limits (URLs expire after ~6 hours; without a poToken the server may
+  cap a stream at roughly 1 MiB, which the app detects and warns about).
 - Fallback demo audio: [SoundHelix](https://www.soundhelix.com/audio-examples)
   Creative Commons sample MP3s.
 - Fallback artwork: [Picsum Photos](https://picsum.photos).
@@ -117,6 +126,10 @@ student/demo project, not a commercial music service.
 ## Other documents
 
 - `README-AUTH.md` — Google Sign-In / OAuth setup and troubleshooting (Vietnamese)
+- `README-YOUTUBE.md` — YouTube source design notes (Vietnamese)
+- `docs/HUONG-DAN-YOUTUBE.md` — verified walkthrough of the InnerTube mechanism,
+  measurements, emulator run and test status (Vietnamese)
+- `docs/TEST-EMULATOR.md` — how to build and run on the bundled emulator (Vietnamese)
 - `PLAN.md`, `implementation_plan.md` — historical planning notes
 
 ## License

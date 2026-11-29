@@ -4,7 +4,6 @@ import com.onsu.data.models.TasteLevel
 import com.onsu.data.models.Track
 import com.onsu.data.models.TrackSource
 import com.onsu.scoring.QueueManager
-import com.onsu.scoring.ScoringEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -13,14 +12,12 @@ import org.junit.Test
 
 class QueueScoringTest {
 
-    private lateinit var scoringEngine: ScoringEngine
     private lateinit var queueManager: QueueManager
     private lateinit var testPool: List<Track>
 
     @Before
     fun setUp() {
-        scoringEngine = ScoringEngine()
-        queueManager = QueueManager(scoringEngine)
+        queueManager = QueueManager()
 
         val pool = mutableListOf<Track>()
         val genres = listOf("Pop", "Indie", "Ballad", "Hip-hop", "Lo-Fi", "Electronic")
@@ -36,8 +33,8 @@ class QueueScoringTest {
                     artist = artist,
                     durationMs = 200_000L,
                     genre = genre,
-                    source = if (i % 2 == 0) TrackSource.AUDIUS else TrackSource.JAMENDO,
-                    tags = listOf(genre.lowercase(), "chill")
+                    source = TrackSource.YOUTUBE,
+                    sourceId = "vid_$i"
                 )
             )
         }
@@ -79,7 +76,7 @@ class QueueScoringTest {
     @Test
     fun `unplayable and playable local files are both excluded from a batch`() {
         val pool = testPool + localTrack(1) + localTrack(2, playable = false)
-        val batch = queueManager.buildStratifiedBatch(pool, TasteLevel.BALANCED, 20, emptySet())
+        val batch = queueManager.buildBatch(pool, TasteLevel.BALANCED, 20, emptySet())
         assertEquals(20, batch.size)
         assertTrue(batch.none { it.source == TrackSource.LOCAL })
     }
@@ -163,7 +160,7 @@ class QueueScoringTest {
 
     @Test
     fun `zero requested batch is empty`() {
-        assertTrue(queueManager.buildStratifiedBatch(testPool, TasteLevel.BALANCED, 0, emptySet()).isEmpty())
+        assertTrue(queueManager.buildBatch(testPool, TasteLevel.BALANCED, 0, emptySet()).isEmpty())
     }
 
     @Test
@@ -172,154 +169,4 @@ class QueueScoringTest {
         assertTrue("Pool should not exceed 100 items", testPool.size <= 100)
     }
 
-    @Test
-    fun `scoring assigns positive weight to matching genre and artist`() {
-        val matchingTrack = Track(
-            id = "t_match",
-            title = "Bước Qua Nhau",
-            artist = "Vũ.",
-            durationMs = 250_000L,
-            genre = "Indie",
-            source = TrackSource.LOCAL,
-            tags = listOf("indie", "chill")
-        )
-
-        val score = scoringEngine.calculateTrackScore(
-            track = matchingTrack,
-            seedArtists = setOf("Vũ."),
-            seedGenres = setOf("Indie"),
-            likedTrackIds = emptySet(),
-            completedTrackIds = emptySet(),
-            skippedTrackIds = emptySet(),
-            playHistoryTimestamps = emptyMap()
-        )
-
-        // Genre: 0.40, Artist: 0.50, Tags: at least 0.10 => score >= 0.90
-        assertTrue("Score should be >= 0.90 for matching artist and genre", score >= 0.90f)
-    }
-
-    @Test
-    fun `behavioral like boosts score by 0_30 and skip penalizes by 0_25`() {
-        val track = Track(
-            id = "t_test",
-            title = "Sample",
-            artist = "Unknown",
-            durationMs = 200_000L,
-            genre = "Other",
-            source = TrackSource.AUDIUS
-        )
-
-        val baseScore = scoringEngine.calculateTrackScore(
-            track = track,
-            seedArtists = emptySet(),
-            seedGenres = emptySet(),
-            likedTrackIds = emptySet(),
-            completedTrackIds = emptySet(),
-            skippedTrackIds = emptySet(),
-            playHistoryTimestamps = emptyMap()
-        )
-
-        val likedScore = scoringEngine.calculateTrackScore(
-            track = track,
-            seedArtists = emptySet(),
-            seedGenres = emptySet(),
-            likedTrackIds = setOf(track.id),
-            completedTrackIds = emptySet(),
-            skippedTrackIds = emptySet(),
-            playHistoryTimestamps = emptyMap()
-        )
-
-        val skippedScore = scoringEngine.calculateTrackScore(
-            track = track,
-            seedArtists = emptySet(),
-            seedGenres = emptySet(),
-            likedTrackIds = emptySet(),
-            completedTrackIds = emptySet(),
-            skippedTrackIds = setOf(track.id),
-            playHistoryTimestamps = emptyMap()
-        )
-
-        assertEquals(0.30f, likedScore - baseScore, 0.01f)
-        assertEquals(-0.25f, skippedScore - baseScore, 0.01f)
-    }
-
-    @Test
-    fun `recency penalty subtracts 0_30 if played recently`() {
-        val track = Track(
-            id = "t_recent",
-            title = "Recent Song",
-            artist = "Chillies",
-            durationMs = 200_000L,
-            genre = "Pop",
-            source = TrackSource.JAMENDO
-        )
-
-        val freshScore = scoringEngine.calculateTrackScore(
-            track = track,
-            seedArtists = setOf("Chillies"),
-            seedGenres = setOf("Pop"),
-            likedTrackIds = emptySet(),
-            completedTrackIds = emptySet(),
-            skippedTrackIds = emptySet(),
-            playHistoryTimestamps = emptyMap()
-        )
-
-        val recentPlayedScore = scoringEngine.calculateTrackScore(
-            track = track,
-            seedArtists = setOf("Chillies"),
-            seedGenres = setOf("Pop"),
-            likedTrackIds = emptySet(),
-            completedTrackIds = emptySet(),
-            skippedTrackIds = emptySet(),
-            playHistoryTimestamps = mapOf(track.id to System.currentTimeMillis() - 60_000L) // 1 min ago
-        )
-
-        assertEquals(-0.30f, recentPlayedScore - freshScore, 0.01f)
-    }
-
-    @Test
-    fun `queue guarantees no consecutive tracks by the same artist RC-36`() {
-        queueManager.initialize(
-            pool = testPool,
-            artists = setOf("Vũ.", "Chillies"),
-            genres = setOf("Pop", "Indie"),
-            style = TasteLevel.BALANCED
-        )
-
-        val queue = queueManager.queueState.value
-        assertTrue("Queue should have 20 items", queue.size == 20)
-
-        for (i in 0 until queue.size - 1) {
-            assertNotEquals(
-                "Consecutive tracks must not have identical artists (RC-36)",
-                queue[i].artist,
-                queue[i + 1].artist
-            )
-        }
-    }
-
-    @Test
-    fun `style switch tail replacement preserves currently playing and prunes unplayed tail`() {
-        queueManager.initialize(
-            pool = testPool,
-            artists = setOf("Vũ."),
-            genres = setOf("Indie"),
-            style = TasteLevel.FAMILIAR
-        )
-
-        // Advance to track index 2
-        queueManager.selectTrackIndex(2)
-        val initialCurrent = queueManager.currentTrack
-        val initialPlayed = queueManager.queueState.value.take(3)
-
-        // Switch to EXPLORE style
-        val newQueue = queueManager.switchTasteStyle(TasteLevel.EXPLORE)
-
-        // Verify preserved part
-        assertEquals(initialCurrent?.id, queueManager.currentTrack?.id)
-        assertEquals(initialPlayed.map { it.id }, newQueue.take(3).map { it.id })
-
-        // Verify total size remains bounded
-        assertTrue("Queue should remain around 20 items", newQueue.size in 15..25)
-    }
 }

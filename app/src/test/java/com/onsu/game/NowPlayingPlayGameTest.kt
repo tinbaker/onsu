@@ -17,7 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * "This song is nice — let me play Auditsu! with it." The Now Playing sheet exposes
+ * "This song is nice — let me play Onsu! with it." The Now Playing sheet exposes
  * a shortcut that hands the current track to the rhythm game.
  */
 @RunWith(RobolectricTestRunner::class)

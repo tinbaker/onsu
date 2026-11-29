@@ -214,27 +214,64 @@ class DownloadTest {
     }
 
     @Test
-    fun `file names are safe and extensions follow the content type`() {
+    fun `file names are safe and extensions follow the container MediaStore accepts`() {
         val sanitized = DownloadStore.sanitize("../../etc/passwd")
         assertFalse(sanitized.contains('/'))
         assertFalse(sanitized.contains(".."))
         assertTrue(sanitized.isNotBlank())
 
         // Tên tệp giữ dấu tiếng Việt nhưng không được chứa ký tự hệ thống tệp cấm.
-        val named = DownloadStore.fileName("Nguyễn Văn A", "Bài: Hát/Live?", "mp3")
-        assertEquals("Nguyễn Văn A - Bài_ Hát_Live_.mp3", named)
+        val named = DownloadStore.fileName("Nguyễn Văn A", "Bài: Hát/Live?", "m4a")
+        assertEquals("Nguyễn Văn A - Bài_ Hát_Live_.m4a", named)
 
-        assertEquals("mp3", TrackDownloader.extensionFor("audio/mpeg", "https://x/y"))
-        assertEquals("m4a", TrackDownloader.extensionFor("audio/mp4", "https://x/y"))
-        assertEquals("ogg", TrackDownloader.extensionFor("audio/ogg", "https://x/y"))
-        assertEquals("wav", TrackDownloader.extensionFor("audio/wav", "https://x/y"))
+        // Container MediaStore nhận -> giữ nguyên, và đuôi tệp đi theo MIME đó.
+        assertEquals("audio/mpeg", DownloadStore.containerMime("audio/mpeg", "https://x/y"))
+        assertEquals("audio/mp4", DownloadStore.containerMime("audio/mp4; codecs=\"mp4a.40.2\"", "https://x/y"))
+        assertEquals("audio/ogg", DownloadStore.containerMime("audio/ogg", "https://x/y"))
+        assertEquals("m4a", DownloadStore.extensionForContainer("audio/mp4"))
+        assertEquals("mp3", DownloadStore.extensionForContainer("audio/mpeg"))
+
         // Máy chủ không công bố content-type: lấy đuôi từ URL.
-        assertEquals("m4a", TrackDownloader.extensionFor(null, "https://x/y/track.m4a?token=1"))
-        assertEquals("mp3", TrackDownloader.extensionFor(null, "https://x/y/stream"))
+        assertEquals("audio/mp4", DownloadStore.containerMime(null, "https://x/y/track.m4a?token=1"))
+        assertEquals("audio/mpeg", DownloadStore.containerMime(null, "https://x/y/stream.mp3"))
+    }
 
-        assertEquals("audio/mpeg", TrackDownloader.mimeTypeFor("mp3"))
-        assertEquals("audio/mp4", TrackDownloader.mimeTypeFor("m4a"))
-        assertEquals("audio/ogg", TrackDownloader.mimeTypeFor("ogg"))
+    /**
+     * `audio/webm` là định dạng **phổ biến nhất** YouTube trả về, và cũng là thứ làm
+     * mọi lần tải hỏng ở bước cuối: `MediaStore.Audio.insert()` ném
+     * `IllegalArgumentException: Unsupported MIME type` sau khi đã tải xong toàn bộ
+     * byte. Test này khoá lại việc nó bị từ chối **trước** khi ghi.
+     */
+    @Test
+    fun `webm is rejected before it reaches MediaStore`() {
+        assertNull(DownloadStore.containerMime("audio/webm", "https://x/y"))
+        assertNull(DownloadStore.containerMime("audio/webm; codecs=\"opus\"", "https://x/y"))
+        assertNull(DownloadStore.containerMime(null, "https://x/y/stream.weba"))
+        // Cùng một bài nhưng máy chủ công bố mp4 thì nhận — đây là đường mà
+        // `resolveDownloadStream` chọn.
+        assertEquals("audio/mp4", DownloadStore.containerMime("audio/mp4", "https://x/y"))
+    }
+
+    /**
+     * Khi máy chủ nói rõ nó chỉ có webm, phải **báo lỗi** thay vì ghi byte webm dưới
+     * nhãn `.mp3`. Một tệp như vậy trông hợp lệ trong thư mục nhạc nhưng hỏng khi mở
+     * bằng ứng dụng khác — tệ hơn là nói thật là không lưu được.
+     */
+    @Test
+    fun `a stream that is only webm fails instead of being saved as mp3`() = runTest {
+        val track = track("aud_dl_webm")
+        val downloader = TrackDownloader(
+            context,
+            FakeFetcher(audioBytes, "audio/webm; codecs=\"opus\""),
+            publisher
+        )
+
+        val outcome = downloader.download(track)
+
+        assertTrue(outcome is DownloadOutcome.Failure)
+        assertTrue(publisher.files().isEmpty())
+        assertNull(DownloadStore.uriFor(track.id))
+        assertTrue(DownloadStore.cacheDirectory(context).listFiles().orEmpty().isEmpty())
     }
 
     /**
@@ -248,7 +285,7 @@ class DownloadTest {
 
     private fun repository() = MusicRepository(
         context,
-        fetchRemoteCatalog = { emptyList() },
+        fetchRemoteCatalog = { _, _ -> emptyList() },
         publisher = publisher,
         downloader = TrackDownloader(context, FakeFetcher(audioBytes, "audio/mpeg"), publisher)
     )
