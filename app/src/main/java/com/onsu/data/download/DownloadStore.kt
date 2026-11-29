@@ -82,6 +82,44 @@ object DownloadStore {
         uris[trackId] = uri
     }
 
+    /**
+     * MIME thật của tệp tải về, hoặc `null` nếu MediaStore không nhận container đó.
+     *
+     * **Vì sao phải lọc:** `MediaStore.Audio.Media.insert()` từ chối những MIME
+     * không nằm trong danh sách của nó bằng `IllegalArgumentException: Unsupported
+     * MIME type` — đo trên Android 14 thì `audio/webm` bị từ chối, còn `audio/mp4`,
+     * `audio/mpeg`, `audio/ogg`, `audio/flac` đều nhận. Trả `null` ở đây để nơi gọi
+     * báo một câu đọc được, thay vì để ngoại lệ thô của hệ thống lọt ra UI.
+     *
+     * Tham số `contentType` là thứ máy chủ công bố (có thể kèm `; codecs="opus"`),
+     * nên phải cắt ở dấu `;` trước khi so.
+     */
+    fun containerMime(contentType: String?, url: String): String? {
+        val declared = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (declared in SUPPORTED_MIME) return declared
+
+        // Máy chủ **có** nói nhưng nói một container không nhận được: trả `null`,
+        // KHÔNG rơi về đuôi URL. URL của YouTube là `.../videoplayback?...` không có
+        // đuôi, nhưng URL của nguồn khác có thể kết thúc bằng `.mp3` trong khi nội
+        // dung thật là webm — đoán theo đuôi ở đây sẽ ghi byte webm dưới nhãn m4a/mp3,
+        // tạo ra tệp trông hợp lệ nhưng hỏng khi mở bằng ứng dụng khác.
+        if (declared.isNotBlank()) return null
+
+        // Máy chủ không công bố gì: mới được đoán theo đuôi URL, và chỉ khi đuôi khớp
+        // một container hỗ trợ — không đoán bừa thành mp3.
+        val extension = url.substringBefore('?').substringAfterLast('.', "").lowercase()
+        return SUPPORTED_EXTENSION_TO_MIME[extension]
+    }
+
+    /** Đuôi tệp tương ứng MIME đã được [containerMime] xác nhận. */
+    fun extensionForContainer(mime: String): String = when (mime.lowercase()) {
+        "audio/mp4" -> "m4a"
+        "audio/mpeg" -> "mp3"
+        "audio/ogg" -> "ogg"
+        "audio/flac" -> "flac"
+        else -> "m4a"
+    }
+
     fun unregister(trackId: String) {
         uris.remove(trackId)
     }
@@ -94,6 +132,25 @@ object DownloadStore {
     }
 
     fun snapshot(): Map<String, String> = HashMap(uris)
+
+    /**
+     * Container mà `MediaStore.Audio` nhận trên mọi phiên bản Android hỗ trợ.
+     *
+     * `audio/webm` và `audio/x-matroska` cố tình **không** có trong danh sách: đó là
+     * định dạng phổ biến nhất YouTube trả về, và cũng là thứ làm mọi lần tải hỏng
+     * ở bước cuối. Đã đo trực tiếp trên Android 14 (`content insert` với từng MIME).
+     */
+    private val SUPPORTED_MIME = setOf("audio/mp4", "audio/mpeg", "audio/ogg", "audio/flac")
+
+    private val SUPPORTED_EXTENSION_TO_MIME = mapOf(
+        "m4a" to "audio/mp4",
+        "aac" to "audio/mp4",
+        "mp4" to "audio/mp4",
+        "mp3" to "audio/mpeg",
+        "ogg" to "audio/ogg",
+        "opus" to "audio/ogg",
+        "flac" to "audio/flac"
+    )
 
     private const val LEGACY_DIR = "onsu_downloads"
 }

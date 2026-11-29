@@ -8,6 +8,7 @@ import com.onsu.data.local.entities.DownloadedTrackEntity
 import com.onsu.data.local.entities.GameChartEntity
 import com.onsu.data.local.entities.GameScoreEntity
 import com.onsu.data.local.entities.LikedTrackEntity
+import com.onsu.data.local.entities.PlayEventEntity
 import com.onsu.data.local.entities.PlaybackSessionEntity
 import com.onsu.data.local.entities.PlaylistEntity
 import com.onsu.data.local.entities.PlaylistItemEntity
@@ -49,6 +50,14 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlists WHERE id = :playlistId AND ownerId = :ownerId")
     suspend fun deletePlaylist(ownerId: String, playlistId: String)
+
+    /**
+     * Xoá items của playlist đã bị xoá. Schema không có FK cascade, nên nếu chỉ xoá
+     * dòng `playlists` thì `playlist_items` ở lại vĩnh viễn — không ai nhìn thấy vì
+     * mọi query đọc items đều join qua `playlists`, chúng chỉ âm thầm phình file DB.
+     */
+    @Query("DELETE FROM playlist_items WHERE playlistId = :playlistId")
+    suspend fun deleteAllItemsOfPlaylist(playlistId: String)
 
     /**
      * Join sang `playlists` để id playlist của tài khoản khác (dù đoán được) cũng không
@@ -118,6 +127,48 @@ interface UserDao {
 
     @Query("DELETE FROM users")
     suspend fun clearUser()
+}
+
+/**
+ * Log lần nghe, dùng để dựng lại gu khi mở app.
+ *
+ * Cố ý **không** có `update`/`delete` theo từng dòng: đây là log chỉ-ghi-thêm. Xoá chỉ
+ * xảy ra theo tài khoản (đăng xuất / reset), để không ai vô tình làm mất lịch sử bằng
+ * một lệnh sửa.
+ */
+@Dao
+interface PlayEventDao {
+    @Insert
+    suspend fun insert(event: PlayEventEntity): Long
+
+    /**
+     * Các lần nghe **kể từ** một mốc thời gian.
+     *
+     * Có mốc vì bằng chứng cũ hơn vài half-life (21 ngày) đóng góp không đáng kể, và
+     * nạp cả năm lịch sử vào RAM chỉ để nhân với một số gần 0 là lãng phí — trên máy
+     * thật người dùng nghe vài nghìn bài.
+     */
+    @Query(
+        "SELECT * FROM play_events WHERE ownerId = :ownerId AND playedAtMs >= :sinceMs " +
+            "ORDER BY playedAtMs ASC"
+    )
+    suspend fun recent(ownerId: String, sinceMs: Long): List<PlayEventEntity>
+
+    @Query("SELECT COUNT(*) FROM play_events WHERE ownerId = :ownerId")
+    suspend fun countFor(ownerId: String): Int
+
+    /** Xoá lịch sử của một tài khoản (đăng xuất, hoặc người dùng xoá gu đã học). */
+    @Query("DELETE FROM play_events WHERE ownerId = :ownerId")
+    suspend fun clearFor(ownerId: String)
+
+    /**
+     * Dọn log quá cũ.
+     *
+     * Log vô hạn sẽ phình theo thời gian dù mỗi dòng chỉ vài chục byte. 180 ngày ≈ 8,5
+     * half-life, tức đóng góp còn lại dưới 0,3% — không ảnh hưởng kết quả chấm điểm.
+     */
+    @Query("DELETE FROM play_events WHERE ownerId = :ownerId AND playedAtMs < :beforeMs")
+    suspend fun pruneBefore(ownerId: String, beforeMs: Long)
 }
 
 /**

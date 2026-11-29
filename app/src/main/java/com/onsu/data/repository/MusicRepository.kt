@@ -14,6 +14,7 @@ import com.onsu.data.local.AppDatabase
 import com.onsu.data.local.entities.DownloadedTrackEntity
 import com.onsu.data.local.entities.GUEST_OWNER_ID
 import com.onsu.data.local.entities.LikedTrackEntity
+import com.onsu.data.local.entities.PlayEventEntity
 import com.onsu.data.local.entities.PlaybackSessionEntity
 import com.onsu.data.local.entities.PlaylistEntity
 import com.onsu.data.local.entities.PlaylistItemEntity
@@ -29,6 +30,8 @@ import com.onsu.data.remote.RemoteMusicCatalog
 import com.onsu.data.remote.YouTubeMusicSource
 import com.onsu.i18n.tr
 import com.onsu.data.scanner.LocalMusicScanner
+import com.onsu.scoring.artistKey
+import com.onsu.scoring.genreKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,7 +54,9 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalCoroutinesApi::class)
 class MusicRepository(
     private val context: Context,
-    private val fetchRemoteCatalog: suspend () -> List<Track> = { RemoteMusicCatalog.fetchAudiusCatalog() },
+    private val fetchRemoteCatalog: suspend (Set<String>, Boolean) -> List<Track> = { genres, rotate ->
+        YouTubeMusicSource.seededPool(genres, rotate)
+    },
     private val publisher: DownloadPublisher = MediaStorePublisher(context),
     private val downloader: TrackDownloader = TrackDownloader(context, publisher = publisher)
 ) {
@@ -65,9 +70,41 @@ class MusicRepository(
     private var cachedLocalTracks: List<Track>? = null
     private var cachedLocalPermission: Boolean? = null
 
+    /**
+     * Xoá pool online đã cache.
+     *
+     * Cache này là **một** slot chung của cả app: khi đổi người (đăng nhập, đăng xuất,
+     * về Khách) phải gọi để chủ mới không kế thừa danh sách gợi ý dựng theo gu của
+     * chủ cũ. `saveTasteSeeds` tự xoá cache khi người dùng *cùng một người* đổi gu;
+     * còn đổi *người* thì chỉ [com.onsu.MainActivity.resetAccountSessionState] biết.
+     */
+    fun invalidateRemotePool() {
+        cachedRemotePool = null
+    }
+
+    /**
+     * Thể loại người dùng đã chọn, giữ trong bộ nhớ.
+     *
+     * **Vì sao không đọc thẳng từ Room mỗi lần lấy pool?** Vì đường lấy nhạc mạng không
+     * được phụ thuộc vào DB: `loadCandidatePool` từng chạy được cả khi Room chưa mở, và
+     * gọi `getTasteSeeds()` ở đó biến một thao tác mạng thành một thao tác DB — kéo theo
+     * cả những lần quét nhạc trong máy phải chờ DB. Giá trị này được nạp một lần ở
+     * [primeSeedGenres] và cập nhật mỗi khi người dùng đổi gu.
+     */
+    private var cachedSeedGenres: Set<String> = emptySet()
+
     /** Id tài khoản đang đăng nhập; chưa đăng nhập thì là thư viện khách. */
     private suspend fun currentOwnerId(): String =
         db.userDao().getCurrentUser()?.id ?: GUEST_OWNER_ID
+
+    /**
+     * Id chủ sở hữu hiện tại, để nơi gọi giữ nguyên thư viện khi cập nhật hồ sơ.
+     *
+     * Dùng khi đăng nhập từ Settings trong lúc đang là khách: nếu lưu hồ sơ với id mới
+     * thì `ownerId` đổi theo, và người dùng mất sạch bài thích / playlist vừa thấy trên
+     * màn hình — chỉ vì bấm "kết nối YouTube" để gợi ý tốt hơn.
+     */
+    suspend fun currentOwnerIdForProfile(): String = currentOwnerId()
 
     private fun currentOwnerFlow(): Flow<String> =
         db.userDao().getCurrentUserFlow()
@@ -161,6 +198,10 @@ class MusicRepository(
 
     suspend fun deletePlaylist(playlistId: String) {
         db.playlistDao().deletePlaylist(currentOwnerId(), playlistId)
+        // Xoá cả items: không có FK cascade, bỏ bước này là các dòng `playlist_items`
+        // ở lại vĩnh viễn dưới dạng dữ liệu ma (mọi query đọc items đều join qua
+        // `playlists`, nên không ai thấy chúng — chúng chỉ phình file DB).
+        db.playlistDao().deleteAllItemsOfPlaylist(playlistId)
     }
 
     fun getTracksForPlaylist(playlistId: String): Flow<List<Track>> {
@@ -273,17 +314,25 @@ class MusicRepository(
         for (trackId in missing) db.downloadDao().deleteDownload(trackId)
     }
 
-    /** Đưa tệp của bản ghi v3 sang thư mục nhạc dùng chung; trả về `Uri` mới. */
+    /**
+     * Đưa tệp của bản ghi v3 sang thư mục nhạc dùng chung; trả về `Uri` mới.
+     *
+     * Trả `null` khi đuôi tệp không phải container mà MediaStore nhận (`weba`/`webm`
+     * là trường hợp thường gặp của bản cũ). Giữ tệp ở bộ nhớ riêng của app còn hơn
+     * ghi vào MediaStore rồi nhận `IllegalArgumentException` — bài vẫn phát được, chỉ
+     * là không hiện trong ứng dụng quản lý tệp.
+     */
     private suspend fun migrateLegacyDownload(
         row: DownloadedTrackEntity,
         legacy: java.io.File
-    ): String {
+    ): String? {
         val extension = legacy.name.substringAfterLast('.', "mp3").lowercase().ifBlank { "mp3" }
+        val mime = DownloadStore.containerMime(null, "file." + extension) ?: return null
         val published = publisher.publish(
             legacy,
             PublishRequest(
                 displayName = DownloadStore.fileName(row.artist, row.title, extension),
-                mimeType = TrackDownloader.mimeTypeFor(extension),
+                mimeType = mime,
                 title = row.title,
                 artist = row.artist,
                 album = row.album
@@ -370,6 +419,68 @@ class MusicRepository(
         fileSizeBytes = fileSizeBytes
     )
 
+    // ---- Gu nhạc: ghi và khôi phục lịch sử nghe ----
+
+    /**
+     * Ghi một lần nghe.
+     *
+     * Ghi cả khi `completionRatio` rất thấp: "bỏ ngay" là tín hiệu âm có giá trị, và
+     * bỏ nó đi thì mô hình chỉ học được từ những bài người dùng đã chịu nghe — đúng
+     * kiểu thiên lệch khiến gợi ý ngày càng an toàn mà nhàm.
+     */
+    suspend fun recordPlayEvent(
+        track: Track,
+        completionRatio: Float,
+        liked: Boolean,
+        playedAtMs: Long = System.currentTimeMillis()
+    ) {
+        db.playEventDao().insert(
+            PlayEventEntity(
+                ownerId = currentOwnerId(),
+                trackId = track.id,
+                artistKey = track.artistKey,
+                artistName = track.artist,
+                genreKey = track.genreKey,
+                completionRatio = completionRatio.coerceIn(0f, 1f),
+                liked = liked,
+                playedAtMs = playedAtMs
+            )
+        )
+    }
+
+    /**
+     * Nạp lại gu từ lịch sử nghe khi mở app.
+     *
+     * Chỉ đọc những lần nghe trong [PLAY_EVENT_RETENTION_DAYS] ngày: bằng chứng cũ hơn
+     * vài half-life đóng góp dưới 0.3%, nạp thêm chỉ tốn RAM.
+     *
+     * Phát lại theo đúng thứ tự thời gian — mô hình dùng mốc `playedAt` để nhận biết
+     * "nghe lại trong 24h", nên thứ tự sai sẽ làm mất tín hiệu repeat.
+     */
+    suspend fun restorePlayHistory(sinceDays: Int = PLAY_EVENT_RETENTION_DAYS): List<PlayEventEntity> {
+        val since = System.currentTimeMillis() - sinceDays * 24L * 60 * 60 * 1000
+        return db.playEventDao().recent(currentOwnerId(), since)
+    }
+
+    /** Số lần nghe đã ghi của tài khoản hiện tại — dùng cho màn "gu của bạn". */
+    suspend fun playEventCount(): Int = db.playEventDao().countFor(currentOwnerId())
+
+    /**
+     * Dọn log cũ và (tuỳ chọn) xoá sạch lịch sử của tài khoản này.
+     *
+     * Gọi lúc khởi động, không gọi trên đường phát: `DELETE` trên bảng lớn trong lúc
+     * người dùng bấm play sẽ làm giật.
+     */
+    suspend fun prunePlayHistory(clearAll: Boolean = false) {
+        val owner = currentOwnerId()
+        if (clearAll) {
+            db.playEventDao().clearFor(owner)
+            return
+        }
+        val cutoff = System.currentTimeMillis() - PLAY_EVENT_RETENTION_DAYS * 24L * 60 * 60 * 1000
+        db.playEventDao().pruneBefore(owner, cutoff)
+    }
+
     // Playback session save & restore
     suspend fun savePlaybackSession(session: PlaybackSession) {
         db.sessionDao().saveSession(
@@ -413,7 +524,21 @@ class MusicRepository(
     }
 
     // Taste vector persistence
+    /**
+     * Nạp thể loại đã chọn vào bộ nhớ.
+     *
+     * Phải gọi trước [loadRecommendationPool] ở mọi chỗ mở app (xem `MainActivity`),
+     * nếu không pool sẽ được dựng bằng danh sách seed mặc định thay vì gu thật.
+     */
+    suspend fun primeSeedGenres() {
+        cachedSeedGenres = getTasteSeeds().second
+    }
+
     suspend fun saveTasteSeeds(artists: Set<String>, genres: Set<String>) {
+        // Cập nhật bộ nhớ trước khi ghi DB: nếu làm mới pool ngay sau khi lưu gu, pool
+        // phải dùng gu mới, không phải gu cũ còn trong cache.
+        cachedSeedGenres = genres
+        cachedRemotePool = null
         db.tasteProfileDao().saveTasteProfile(
             TasteProfileEntity(
                 ownerId = currentOwnerId(),
@@ -461,18 +586,20 @@ class MusicRepository(
     }
 
     /**
-     * The online catalog used for recommendations.
+     * Kho nhạc online dùng cho gợi ý.
      *
-     * Deliberately **excludes device audio**: the automatic playlist is an online
-     * discovery feature, and songs stored on the phone must never be suggested there.
-     * The remote result is cached separately so a reload does not touch local files.
+     * Cố ý **không gồm** nhạc trong máy: danh sách tự động là tính năng khám phá
+     * online, và bài nằm trên máy không bao giờ được gợi ý ở đó. Kết quả mạng được
+     * cache riêng để lần tải lại không phải quét lại bộ nhớ máy.
+     *
+     * @param forceRefresh bỏ cache và lấy lại từ YouTube (kéo-để-làm-mới).
      */
     suspend fun loadRecommendationPool(forceRefresh: Boolean = false): List<Track> = remoteMutex.withLock {
         val cached = cachedRemotePool
         if (cached != null && !forceRefresh) return@withLock cached
 
         val fetched = try {
-            buildRemotePool()
+            buildRemotePool(forceRefresh)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -522,12 +649,61 @@ class MusicRepository(
     /**
      * Tìm bài trên YouTube.
      *
-     * YouTube là **nguồn tìm kiếm theo yêu cầu**, không phải nguồn gợi ý: kho gợi
-     * ý vẫn của Audius, còn YouTube chỉ xuất hiện khi người dùng gõ tìm kiếm —
-     * đúng như tìm trong máy.
+     * YouTube giờ là **nguồn duy nhất** — cả kho gợi ý lẫn tìm kiếm đều đi qua đây.
+     * Kết quả chưa có URL phát; URL được resolve lúc bấm phát
+     * ([prepareForPlayback]).
      */
-    suspend fun searchYouTube(query: String, limit: Int = 12): List<Track> =
-        YouTubeMusicSource.search(query, limit)
+    suspend fun searchYouTube(
+        query: String,
+        limit: Int = 12,
+        filter: YouTubeMusicSource.SearchFilter = YouTubeMusicSource.SearchFilter.SONG
+    ): List<Track> = YouTubeMusicSource.search(query, limit, filter)
+
+    /**
+     * Một trang kết quả tìm kiếm, kèm token để lấy trang kế.
+     *
+     * YouTube trả cố định 20 dòng mỗi trang, nên `limit` ở đây chỉ để cắt bớt chứ
+     * không xin được thêm. Muốn có thêm kết quả thì gọi lại với `continuation`.
+     */
+    suspend fun searchYouTubePage(
+        query: String,
+        filter: YouTubeMusicSource.SearchFilter = YouTubeMusicSource.SearchFilter.SONG,
+        continuation: String? = null,
+        limit: Int = Int.MAX_VALUE
+    ): YouTubeMusicSource.SearchPage =
+        YouTubeMusicSource.searchPage(query, filter, continuation, limit)
+
+    /** Gợi ý cụm từ khi đang gõ trong ô search. Rỗng nếu mất mạng. */
+    suspend fun searchSuggestions(input: String, limit: Int = 8): List<String> =
+        try {
+            YouTubeMusicSource.suggestions(input, limit)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Typeahead là tiện ích: hỏng thì im lặng bỏ qua, không được làm phiền
+            // người dùng bằng lỗi khi họ chỉ đang gõ dở một chữ.
+            Log.w("MusicRepository", "searchSuggestions failed", error)
+            emptyList()
+        }
+
+    /**
+     * Lịch sử nghe của tài khoản YouTube đã kết nối, hoặc rỗng nếu chưa kết nối.
+     *
+     * Đây là tín hiệu gu **có sẵn từ trước khi cài app**, khác với [restorePlayHistory]
+     * (chỉ có từ lần cài). Nhờ nó người dùng mới cài đã thấy gợi ý đúng gu ngay thay vì
+     * phải nghe vài chục bài để mô hình học.
+     */
+    suspend fun loadAccountHistory(limit: Int = 100): List<Track> =
+        try {
+            YouTubeMusicSource.history(limit)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Lịch sử là phần thêm: mất nó thì gợi ý vẫn chạy bằng dữ liệu trên máy,
+            // nên không được để lỗi mạng ở đây chặn cả luồng khởi động.
+            Log.w("MusicRepository", "loadAccountHistory failed", error)
+            emptyList()
+        }
 
     /**
      * Chuẩn bị một bài để phát.
@@ -543,8 +719,14 @@ class MusicRepository(
      */
     suspend fun prepareForPlayback(track: Track): Track {
         if (track.source != TrackSource.YOUTUBE) return track
-        // Bài đã tải về máy thì player đọc tệp cục bộ, không cần URL mạng.
-        if (DownloadStore.uriFor(track.id) != null) return track
+        // Bài đã tải về máy thì player đọc tệp cục bộ (`mediaItemFor` ưu tiên URI của
+        // DownloadStore). Phải điền audioUrl = URI cục bộ chứ không trả nguyên trạng:
+        // bài trong queue lúc tìm kiếm vốn có `audioUrl` rỗng, mà mọi đường phát đều
+        // coi "resolve xong mà audioUrl vẫn rỗng" là KHÔNG PHÁT ĐƯỢC — hệ quả là bài
+        // đã tải về lại bị báo lỗi "Không phát được bài này lúc này" ngay khi offline,
+        // dù file nằm nguyên trong máy.
+        val localUri = DownloadStore.uriFor(track.id)
+        if (localUri != null) return track.copy(audioUrl = localUri.toString())
 
         val stream = try {
             YouTubeMusicSource.resolveStream(track.sourceId)
@@ -581,23 +763,26 @@ class MusicRepository(
         )
     }
 
-    private suspend fun buildRemotePool(): List<Track> {
-        val pool = fetchRemoteCatalog().toMutableList()
-        // Không có bài nào từ mạng nghĩa là đang offline (hoặc Audius chết hẳn): trả
-        // rỗng để UI hiện thông báo offline thay vì lấp bằng kho nhạc Creative Commons
-        // — chính là những "đề xuất bừa bãi" người dùng thấy khi mất mạng.
-        if (pool.isEmpty()) return emptyList()
-
-        if (pool.size < 80) {
-            val baseCc = RemoteMusicCatalog.getCuratedCreativeCommonsPool()
-            var index = 0
-            while (pool.size < 85 && baseCc.isNotEmpty()) {
-                val template = baseCc[index % baseCc.size]
-                val uniqueId = if (index < baseCc.size) template.id else "${template.id}_sub_$index"
-                pool.add(template.copy(id = uniqueId))
-                index++
-            }
-        }
+    /**
+     * Kho ứng viên lấy từ mạng.
+     *
+     * Không còn bước "đệm" bằng kho Creative Commons: trước đây khi nguồn chính trả về
+     * ít hơn 80 bài, hàm này tự thêm 16 bài SoundHelix giả để đủ số. Đó chính là những
+     * gợi ý vô nghĩa người dùng thấy khi mạng chập chờn. Giờ pool ngắn thì để ngắn —
+     * UI nói rõ "chưa đủ bài" thay vì lấp bằng thứ không ai muốn nghe.
+     *
+     * @param rotate khi true, lấy một lát cắt khác của cùng gu — có vậy kéo-để-làm-mới
+     *   mới thật sự cho ra danh sách khác thay vì cùng một kết quả.
+     *
+     * Trả rỗng nghĩa là đang offline (hoặc YouTube không phục vụ): UI hiện thông báo
+     * offline, không dựng gợi ý rác.
+     */
+    private suspend fun buildRemotePool(rotate: Boolean): List<Track> {
+        val pool = fetchRemoteCatalog(cachedSeedGenres, rotate)
+            // Bài chưa có URL phát là chuyện bình thường với YouTube: URL chỉ lấy được
+            // lúc bấm phát. Nên chỉ loại bài mà nguồn đánh dấu là không phát được.
+            .filter { it.isPlayable && it.isResolvable() }
+            .distinctBy { it.id }
         return pool
     }
 
@@ -606,38 +791,65 @@ class MusicRepository(
      *
      * Tên nguồn do app tự ghi, nên bình thường luôn hợp lệ — nhưng `valueOf` ném
      * `IllegalArgumentException` khi gặp tên lạ, và một dòng dữ liệu hỏng đủ
-     * làm màn hình thư viện trắng. Nguồn lạ thì coi như Audius.
+     * làm màn hình thư viện trắng.
+     *
+     * Dòng cũ ghi "AUDIUS"/"JAMENDO" vẫn đọc được (enum còn giữ hai hằng số đó),
+     * nhưng nguồn mặc định cho dòng hỏng giờ là **YouTube** — nguồn duy nhất còn lại.
+     * Đổi sang YouTube không làm bài cũ phát được (URL Audius đã chết), nhưng giữ cho
+     * nhãn nguồn và đường resolve nhất quán với phần còn lại của app.
      */
     private fun safeSource(name: String): TrackSource =
-        runCatching { TrackSource.valueOf(name) }.getOrDefault(TrackSource.AUDIUS)
+        runCatching { TrackSource.valueOf(name) }.getOrDefault(TrackSource.YOUTUBE)
 
     companion object {
         /**
          * Hạn mức riêng cho từng nguồn trong kho ứng viên.
          *
-         * Trước đây một `take(100)` áp cho toàn bộ nhạc từ mạng, nên nguồn đứng
-         * sau bị cắt sạch khi nguồn đứng trước đã đủ 100 bài. Mỗi nguồn giờ có
-         * hạn mức riêng, nên thêm YouTube không làm mất bài của nguồn cũ.
+         * Onsu chỉ còn YouTube là nguồn online, nên hạn mức giờ là "bao nhiêu bài YouTube
+         * được giữ lại trong pool gợi ý". 120 đủ cho ~6 trang 20 bài mà vẫn không giữ
+         * metadata thừa trong bộ nhớ.
          */
-        private val PER_SOURCE_QUOTA = mapOf(
-            TrackSource.AUDIUS to 100,
-            TrackSource.YOUTUBE to 40,
-            TrackSource.JAMENDO to 40
-        )
-        private const val DEFAULT_REMOTE_QUOTA = 40
+        private const val REMOTE_QUOTA = 120
 
-        /** The 100-track discovery cap applies only to remote music, never device files. */
+        /**
+         * Log lần nghe được giữ bao nhiêu ngày.
+         *
+         * 180 ngày ≈ 8,5 half-life của mô hình (21 ngày), tức đóng góp còn lại dưới
+         * 0.3% — dưới ngưỡng làm thay đổi thứ tự. Giữ lâu hơn chỉ tốn dung lượng.
+         */
+        const val PLAY_EVENT_RETENTION_DAYS = 180
+
+        /**
+         * Gộp nhạc trong máy với nhạc mạng thành kho ứng viên.
+         *
+         * **Bài YouTube hợp lệ dù `audioUrl` rỗng.** URL phát của YouTube chỉ lấy được từ
+         * `/player` vào đúng lúc bấm phát, nên kết quả tìm kiếm/lấy từ radio luôn có
+         * `audioUrl = ""`. Bản trước lọc `audioUrl.isNotBlank()` cho mọi nguồn, nên bài
+         * YouTube **không bao giờ** vào được pool gợi ý — đó là lý do YouTube chỉ dùng
+         * được cho tìm kiếm. Điều kiện đúng là "nguồn này có cần URL sẵn hay không".
+         */
         internal fun mergeCandidatePool(local: List<Track>, remote: List<Track>): List<Track> {
             val cappedRemote = remote
-                .filter { it.audioUrl.isNotBlank() }
+                .filter { it.isResolvable() }
                 .distinctBy { it.id }
                 .groupBy { it.source }
-                .flatMap { (source, tracks) ->
-                    tracks.take(PER_SOURCE_QUOTA[source] ?: DEFAULT_REMOTE_QUOTA)
-                }
+                .flatMap { (_, tracks) -> tracks.take(REMOTE_QUOTA) }
+
             return (local + cappedRemote)
-                .filter { it.audioUrl.isNotBlank() }
+                .filter { it.isResolvable() }
                 .distinctBy { it.id }
+        }
+
+        /**
+         * Bài này có phát được không?
+         *
+         * Bài trong máy phải có URI. Bài mạng phải có **hoặc** URL sẵn (nguồn cũ) **hoặc**
+         * `sourceId` để resolve sau (YouTube) — thiếu cả hai thì mới là bài hỏng.
+         */
+        private fun Track.isResolvable(): Boolean = when (source) {
+            TrackSource.LOCAL -> audioUrl.isNotBlank()
+            TrackSource.YOUTUBE -> sourceId.isNotBlank() || audioUrl.isNotBlank()
+            TrackSource.AUDIUS, TrackSource.JAMENDO -> audioUrl.isNotBlank()
         }
     }
 }

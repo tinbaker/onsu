@@ -10,6 +10,7 @@ import com.onsu.data.local.dao.DownloadDao
 import com.onsu.data.local.dao.GameChartDao
 import com.onsu.data.local.dao.GameScoreDao
 import com.onsu.data.local.dao.LikedTrackDao
+import com.onsu.data.local.dao.PlayEventDao
 import com.onsu.data.local.dao.PlaylistDao
 import com.onsu.data.local.dao.SessionDao
 import com.onsu.data.local.dao.TasteProfileDao
@@ -19,6 +20,7 @@ import com.onsu.data.local.entities.GUEST_OWNER_ID
 import com.onsu.data.local.entities.GameChartEntity
 import com.onsu.data.local.entities.GameScoreEntity
 import com.onsu.data.local.entities.LikedTrackEntity
+import com.onsu.data.local.entities.PlayEventEntity
 import com.onsu.data.local.entities.PlaybackSessionEntity
 import com.onsu.data.local.entities.PlaylistEntity
 import com.onsu.data.local.entities.PlaylistItemEntity
@@ -35,9 +37,10 @@ import com.onsu.data.local.entities.UserEntity
         UserEntity::class,
         DownloadedTrackEntity::class,
         GameChartEntity::class,
-        GameScoreEntity::class
+        GameScoreEntity::class,
+        PlayEventEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -49,6 +52,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
     abstract fun gameChartDao(): GameChartDao
     abstract fun gameScoreDao(): GameScoreDao
+    abstract fun playEventDao(): PlayEventDao
 
     companion object {
         @Volatile
@@ -206,6 +210,42 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v5 → v6: thêm bảng log lần nghe (`play_events`).
+         *
+         * Chỉ `CREATE TABLE` / `CREATE INDEX`, không đụng dữ liệu cũ. Thư viện, gu nhạc
+         * đã chọn và điểm game của mọi tài khoản giữ nguyên.
+         *
+         * Bảng không có dữ liệu để chuyển từ v5: bản cũ chỉ giữ ba tập id trong RAM
+         * (`liked`/`completed`/`skipped`), không có mốc thời gian nên không dựng lại
+         * được lịch sử nghe. Người dùng đã cài app sẽ bắt đầu học gu từ đầu — chấp nhận
+         * được, vì gu cũ vốn chỉ sống trong một phiên.
+         */
+        internal val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `play_events` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`ownerId` TEXT NOT NULL, `trackId` TEXT NOT NULL, " +
+                        "`artistKey` TEXT NOT NULL, `artistName` TEXT NOT NULL, " +
+                        "`genreKey` TEXT NOT NULL, `completionRatio` REAL NOT NULL, " +
+                        "`liked` INTEGER NOT NULL, `playedAtMs` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_play_events_owner_time` " +
+                        "ON `play_events` (`ownerId` ASC, `playedAtMs` ASC)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_play_events_owner_artist` " +
+                        "ON `play_events` (`ownerId` ASC, `artistKey` ASC)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_play_events_owner_track` " +
+                        "ON `play_events` (`ownerId` ASC, `trackId` ASC)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -213,7 +253,13 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "mixtape_database.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

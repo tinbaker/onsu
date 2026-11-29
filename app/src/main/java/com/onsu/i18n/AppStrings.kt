@@ -3,10 +3,12 @@ package com.onsu.i18n
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.onsu.data.models.TasteLevel
 import com.onsu.game.chart.Difficulty
+import com.onsu.scoring.AffinityModel
 
 /**
- * Ngôn ngữ giao diện. Mặc định là tiếng Anh vì catalog nhạc (Audius/Jamendo) chủ
- * yếu là tiếng Anh; tiếng Việt là tuỳ chọn trong Cài đặt.
+ * Ngôn ngữ giao diện. Mặc định là tiếng Anh; người dùng đổi sang tiếng Việt trong
+ * Cài đặt. Lựa chọn này cũng quyết định `hl`/`gl` gửi cho YouTube, nên đổi ngôn ngữ
+ * là đổi luôn ngôn ngữ tiêu đề bài hát và vùng catalog.
  *
  * Không dùng locale hệ thống: người dùng có thể đặt máy tiếng Việt nhưng vẫn muốn
  * giao diện tiếng Anh (và ngược lại).
@@ -122,10 +124,29 @@ interface AppStrings {
     val searchEmptyTitle: String
     val searchEmptyBody: String
 
+    /** Nhãn ô search ngang trên trang Discover. */
+    val searchInlineHint: String
+
+    /** Hai chip lọc kết quả — chỉ có hai vì chỉ hai loại này phát được. */
+    val searchChipSongs: String
+    val searchChipVideos: String
+
+    /** Gợi ý cụm từ (typeahead). */
+    val searchSuggestionsTitle: String
+    val searchRecentTitle: String
+    val searchClearRecent: String
+
+    /** Lý do không có kết quả, tách khỏi lỗi mạng. */
+    val searchNoResults: String
+
     // Nguồn YouTube
     val searchYouTubeAction: String
     val searchYouTubeSearching: String
     val searchYouTubeTitle: String
+    /** Chân danh sách khi đang nạp trang kết quả kế tiếp. */
+    val searchLoadingMore: String
+    /** Chân danh sách khi YouTube không còn kết quả nào nữa. */
+    val searchAllResultsShown: String
     val searchYouTubeEmpty: String
     val searchYouTubeFailed: String
 
@@ -145,9 +166,24 @@ interface AppStrings {
     val settingsTitle: String
     val guestName: String
     val tapToSignIn: String
-    val signIn: String
+
+    // Đăng nhập YouTube bằng cookie (WebView)
+    val youtubeLoginTitle: String
+    val youtubeLoginDone: String
+    val youtubeLoginHint: String
+    /** Hiện khi đã qua trang đăng nhập của Google và đang chờ đọc cookie tài khoản. */
+    val youtubeLoginFinishing: String
+    val youtubeSignOutAction: String
+    /** Nhãn nút bật lại phiên YouTube sau khi đã ngắt kết nối. */
+    val youtubeConnectAction: String
+    val youtubeSignInSuccess: String
+    /** Trạng thái một dòng trong thẻ tài khoản khi chưa kết nối YouTube. */
+    val youtubeLoginShort: String
+    val youtubeSignInNoCookie: String
+    val youtubeSignInFailed: String
     val change: String
     val manageLocalMusic: String
+    /** Phụ đề cho mục "Thư viện" trong Settings. */
     val preferencesLabel: String
     val languageLabel: String
     val languageEnglish: String
@@ -158,9 +194,14 @@ interface AppStrings {
     val hapticsLabel: String
     val hapticsBody: String
     val tasteSectionTitle: String
+    // Lý do một bài nằm trong gợi ý — hiện ở dòng phụ của danh sách Discover.
+    // `%s` là tên nghệ sĩ / thể loại.
+    val reasonFromArtist: String
+    val reasonFromGenre: String
+    val reasonNewForYou: String
+    val reasonLovedBefore: String
     val tasteSectionBody: String
     val redoOnboarding: String
-    val signOutGoogle: String
 
     // Hồ sơ
     val profileTitle: String
@@ -174,6 +215,8 @@ interface AppStrings {
     // Đăng nhập
     val authTagline: String
     val accountVerified: String
+    /** Tên hiển thị tạm khi đã đăng nhập nhưng chưa đọc được tên thật từ YouTube. */
+    val signedInAccount: String
     val enterApp: String
     val continueWithGoogle: String
     val openingGoogle: String
@@ -346,9 +389,19 @@ object EnglishStrings : AppStrings {
     override val searchEmptyBody =
         "Search across audio on your device and the open online catalog."
 
+    override val searchInlineHint = "Search songs, videos, artists…"
+    override val searchChipSongs = "Songs"
+    override val searchChipVideos = "Videos"
+    override val searchSuggestionsTitle = "Suggestions"
+    override val searchRecentTitle = "Recent searches"
+    override val searchClearRecent = "Clear"
+    override val searchNoResults = "Nothing found for “%s”."
+
     override val searchYouTubeAction = "Search on YouTube"
     override val searchYouTubeSearching = "Searching YouTube…"
     override val searchYouTubeTitle = "From YouTube"
+    override val searchLoadingMore = "Loading more results…"
+    override val searchAllResultsShown = "That's everything YouTube returned"
     override val searchYouTubeEmpty = "No results on YouTube."
     override val searchYouTubeFailed = "YouTube search failed. Check your connection."
 
@@ -368,7 +421,22 @@ object EnglishStrings : AppStrings {
     override val settingsTitle = "Settings"
     override val guestName = "Guest"
     override val tapToSignIn = "Tap to sign in with Google"
-    override val signIn = "Sign in"
+
+    override val youtubeLoginTitle = "Sign in to YouTube"
+    override val youtubeLoginDone = "Done"
+    override val youtubeLoginHint =
+        "This is Google's official sign-in page, shown inside the app — the address above " +
+            "proves it. Onsu never sees your password: Google verifies you directly and the " +
+            "app receives only a session cookie, stored encrypted on this device, used solely " +
+            "to rank suggestions by your own YouTube Music taste."
+    override val youtubeLoginFinishing = "Signed in. Reading your account…"
+    override val youtubeSignOutAction = "Disconnect YouTube"
+    override val youtubeConnectAction = "Connect YouTube"
+    override val youtubeSignInSuccess = "Signed in to YouTube"
+    override val youtubeLoginShort = "Not connected — suggestions use this device only"
+    override val youtubeSignInNoCookie =
+        "Sign-in did not complete. Finish signing in in the page first, then tap Done."
+    override val youtubeSignInFailed = "Signed in, but YouTube returned no account cookies."
     override val change = "Change"
     override val manageLocalMusic = "Manage music & audio on this device"
     override val preferencesLabel = "PREFERENCES"
@@ -379,12 +447,15 @@ object EnglishStrings : AppStrings {
     override val themeDark = "Dark"
     override val themeLight = "Light"
     override val hapticsLabel = "Beat vibration"
-    override val hapticsBody = "Vibrate the phone on every BEAT press in Auditsu!."
+    override val hapticsBody = "Vibrate the phone on every BEAT press in Onsu."
     override val tasteSectionTitle = "MUSIC TASTE"
+    override val reasonFromArtist = "Because you play %s"
+    override val reasonFromGenre = "More %s for you"
+    override val reasonNewForYou = "New for you"
+    override val reasonLovedBefore = "A favourite of yours"
     override val tasteSectionBody =
         "Change your listening style by picking 3–5 favourite genres again."
     override val redoOnboarding = "Redo onboarding"
-    override val signOutGoogle = "Sign out of Google"
 
     override val profileTitle = "Profile"
     override val accountLabel = "ACCOUNT"
@@ -396,6 +467,7 @@ object EnglishStrings : AppStrings {
 
     override val authTagline = "Music tuned to your taste"
     override val accountVerified = "Account verified"
+    override val signedInAccount = "Google account"
     override val enterApp = "Start listening"
     override val continueWithGoogle = "Continue with Google"
     override val openingGoogle = "Opening Google accounts…"
@@ -441,7 +513,7 @@ object EnglishStrings : AppStrings {
         "Couldn't read your audio library. Check permission and scan again."
 
     override val navGame = "Game"
-    override val gameSetupTitle = "Auditsu!"
+    override val gameSetupTitle = "Onsu!"
     override val gameSetupSubtitle =
         "Pick a song and a difficulty. The arrow chart is generated once and stored on this device, so every replay is identical."
     override val gameHowTo =
@@ -484,7 +556,7 @@ object EnglishStrings : AppStrings {
     override val gameNoScores = "No scores yet — be the first."
     override val gameReplay = "Play again"
     override val gameBackToSongs = "Choose another song"
-    override val gamePlayFromPlayer = "Play Auditsu!"
+    override val gamePlayFromPlayer = "Play Onsu!"
     override val gameLoading = "Preparing chart…"
 }
 
@@ -574,9 +646,19 @@ object VietnameseStrings : AppStrings {
     override val searchEmptyBody =
         "Tìm kiếm đồng thời bài hát có sẵn trong máy và kho nhạc mở trực tuyến."
 
+    override val searchInlineHint = "Tìm bài hát, video, nghệ sĩ…"
+    override val searchChipSongs = "Bài hát"
+    override val searchChipVideos = "Video"
+    override val searchSuggestionsTitle = "Gợi ý"
+    override val searchRecentTitle = "Tìm gần đây"
+    override val searchClearRecent = "Xoá"
+    override val searchNoResults = "Không tìm thấy kết quả cho “%s”."
+
     override val searchYouTubeAction = "Tìm trên YouTube"
     override val searchYouTubeSearching = "Đang tìm trên YouTube…"
     override val searchYouTubeTitle = "Từ YouTube"
+    override val searchLoadingMore = "Đang tải thêm kết quả…"
+    override val searchAllResultsShown = "Đã hết kết quả YouTube trả về"
     override val searchYouTubeEmpty = "Không có kết quả trên YouTube."
     override val searchYouTubeFailed = "Tìm trên YouTube thất bại. Kiểm tra mạng rồi thử lại."
 
@@ -596,7 +678,22 @@ object VietnameseStrings : AppStrings {
     override val settingsTitle = "Cài đặt"
     override val guestName = "Khách"
     override val tapToSignIn = "Chạm để đăng nhập Google"
-    override val signIn = "Đăng nhập"
+
+    override val youtubeLoginTitle = "Đăng nhập YouTube"
+    override val youtubeLoginDone = "Xong"
+    override val youtubeLoginHint =
+        "Đây là trang đăng nhập chính thức của Google, mở ngay trong app — địa chỉ phía " +
+            "trên là bằng chứng. Onsu không bao giờ thấy mật khẩu của bạn: Google xác thực " +
+            "trực tiếp, app chỉ nhận lại một cookie phiên (được mã hoá trên máy) để gợi ý " +
+            "nhạc theo đúng gu YouTube Music của bạn."
+    override val youtubeLoginFinishing = "Đã đăng nhập. Đang đọc tài khoản…"
+    override val youtubeSignOutAction = "Ngắt kết nối YouTube"
+    override val youtubeConnectAction = "Kết nối YouTube"
+    override val youtubeSignInSuccess = "Đã đăng nhập YouTube"
+    override val youtubeLoginShort = "Chưa kết nối — gợi ý chỉ dựa trên máy này"
+    override val youtubeSignInNoCookie =
+        "Chưa đăng nhập xong. Hãy hoàn tất đăng nhập trong trang rồi bấm Xong."
+    override val youtubeSignInFailed = "Đã đăng nhập nhưng YouTube không trả về cookie tài khoản."
     override val change = "Đổi"
     override val manageLocalMusic = "Quản lý nhạc và âm thanh trong máy"
     override val preferencesLabel = "TUỲ CHỈNH"
@@ -607,12 +704,15 @@ object VietnameseStrings : AppStrings {
     override val themeDark = "Tối"
     override val themeLight = "Sáng"
     override val hapticsLabel = "Rung khi gõ nhịp"
-    override val hapticsBody = "Rung máy mỗi lần gõ BEAT trong Auditsu!."
+    override val hapticsBody = "Rung máy mỗi lần gõ BEAT trong Onsu."
     override val tasteSectionTitle = "GU ÂM NHẠC"
+    override val reasonFromArtist = "Vì bạn hay nghe %s"
+    override val reasonFromGenre = "Thêm nhạc %s cho bạn"
+    override val reasonNewForYou = "Bài mới cho bạn"
+    override val reasonLovedBefore = "Bài bạn từng thích"
     override val tasteSectionBody =
         "Đổi phong cách nghe nhạc bằng cách chọn lại 3–5 thể loại yêu thích."
     override val redoOnboarding = "Làm lại Onboarding"
-    override val signOutGoogle = "Đăng xuất tài khoản Google"
 
     override val profileTitle = "Hồ sơ"
     override val accountLabel = "TÀI KHOẢN"
@@ -624,6 +724,7 @@ object VietnameseStrings : AppStrings {
 
     override val authTagline = "Âm nhạc cá nhân hoá theo gu của bạn"
     override val accountVerified = "Tài khoản đã xác thực"
+    override val signedInAccount = "Tài khoản Google"
     override val enterApp = "Vào nghe nhạc ngay"
     override val continueWithGoogle = "Tiếp tục với Google"
     override val openingGoogle = "Đang mở tài khoản Google…"
@@ -669,7 +770,7 @@ object VietnameseStrings : AppStrings {
         "Không đọc được thư viện âm thanh. Hãy kiểm tra quyền và quét lại."
 
     override val navGame = "Trò chơi"
-    override val gameSetupTitle = "Auditsu!"
+    override val gameSetupTitle = "Onsu!"
     override val gameSetupSubtitle =
         "Chọn bài hát và độ khó. Chuỗi mũi tên được sinh đúng một lần và lưu trên máy, nên mỗi lần chơi lại đều giống hệt nhau."
     override val gameHowTo =
@@ -712,7 +813,7 @@ object VietnameseStrings : AppStrings {
     override val gameNoScores = "Chưa có điểm nào — hãy là người đầu tiên."
     override val gameReplay = "Chơi lại"
     override val gameBackToSongs = "Chọn bài khác"
-    override val gamePlayFromPlayer = "Chơi Auditsu!"
+    override val gamePlayFromPlayer = "Chơi Onsu!"
     override val gameLoading = "Đang chuẩn bị chuỗi mũi tên…"
 }
 
@@ -735,4 +836,18 @@ fun AppStrings.difficultyLabel(difficulty: Difficulty): String = when (difficult
     Difficulty.NORMAL -> gameDifficultyNormal
     Difficulty.EXPERT -> gameDifficultyExpert
     Difficulty.ASIAN -> gameDifficultyAsian
+}
+
+/**
+ * Câu giải thích cho một [AffinityModel.Reason].
+ *
+ * Đặt ở đây chứ không ở tầng UI để mọi locale phải dịch đủ bốn nhánh: `when` trên
+ * sealed interface là exhaustive, nên thêm một loại lý do mới sẽ không biên dịch được
+ * cho tới khi cả EN và VI đều có câu tương ứng.
+ */
+fun AppStrings.reasonLabel(reason: AffinityModel.Reason): String = when (reason) {
+    is AffinityModel.Reason.FromArtist -> reasonFromArtist.format(reason.artist)
+    is AffinityModel.Reason.FromGenre -> reasonFromGenre.format(reason.genre)
+    AffinityModel.Reason.NewForYou -> reasonNewForYou
+    AffinityModel.Reason.LovedBefore -> reasonLovedBefore
 }

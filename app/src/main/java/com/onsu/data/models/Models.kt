@@ -21,6 +21,17 @@ data class Track(
     val id: String,
     val title: String,
     val artist: String,
+    /**
+     * Id nghệ sĩ do nguồn cấp (YouTube: `UC…`).
+     *
+     * Cần vì tên nghệ sĩ trên YouTube không ổn định: cùng một người có thể hiện là
+     * "Sơn Tùng M-TP", "Son Tung MTP" hay "Sơn Tùng MTP". Học gu theo *tên* sẽ tách
+     * một nghệ sĩ thành nhiều gu khác nhau; học theo id thì không.
+     *
+     * Rỗng khi nguồn không cấp (bài trong máy, hoặc dòng YouTube thiếu endpoint).
+     * Tầng học gu rơi về so theo tên khi trường này rỗng.
+     */
+    val artistId: String = "",
     val album: String = "Single",
     val artworkUrl: String? = null,
     val durationMs: Long,

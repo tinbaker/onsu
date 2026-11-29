@@ -138,6 +138,51 @@ data class UserEntity(
     val isLoggedIn: Boolean
 )
 
+/**
+ * Một lần nghe đã kết thúc — nguyên liệu để học gu.
+ *
+ * Vì sao lưu **từng lần nghe** thay vì chỉ lưu "gu hiện tại":
+ *
+ * - Gu phải già đi theo thời gian (half-life 21 ngày). Muốn giảm dần bằng chứng cũ thì
+ *   phải biết bằng chứng đó xảy ra *khi nào*; một con số tổng hợp không làm được.
+ * - Nghe lại là tín hiệu mạnh hơn like. Biết được điều đó cần mốc thời gian của lần
+ *   trước, nên phải giữ lịch sử chứ không chỉ đếm.
+ *
+ * Bảng này là log chỉ-ghi-thêm: mỗi lần nghe là một dòng, không sửa dòng cũ. Nhờ vậy
+ * có thể đổi công thức chấm điểm sau này mà vẫn dựng lại được gu từ dữ liệu gốc — điều
+ * không thể làm nếu chỉ lưu `alpha`/`beta` đã tính sẵn.
+ *
+ * Không có khoá chính tổ hợp: nghe cùng một bài hai lần là hai dòng, và đó chính là
+ * thông tin cần giữ.
+ */
+@Entity(
+    tableName = "play_events",
+    indices = [
+        Index(value = ["ownerId", "playedAtMs"], name = "index_play_events_owner_time"),
+        Index(value = ["ownerId", "artistKey"], name = "index_play_events_owner_artist"),
+        Index(value = ["ownerId", "trackId"], name = "index_play_events_owner_track")
+    ]
+)
+data class PlayEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val ownerId: String,
+    val trackId: String,
+    /**
+     * Khoá nghệ sĩ **đã chuẩn hoá** tại thời điểm ghi.
+     *
+     * Lưu khoá chứ không lưu tên thô: YouTube hiển thị cùng một người dưới nhiều tên,
+     * và nếu chuẩn hoá lại ở lúc đọc thì một thay đổi nhỏ trong quy tắc chuẩn hoá sẽ
+     * làm lịch sử cũ tách thành nhiều gu khác nhau.
+     */
+    val artistKey: String,
+    val artistName: String,
+    val genreKey: String,
+    /** Phần bài đã phát, 0..1. Đây là tín hiệu chính — không phải cờ like/skip. */
+    val completionRatio: Float,
+    val liked: Boolean,
+    val playedAtMs: Long = System.currentTimeMillis()
+)
+
 /*
  * Audition-mode persistence (Room v5). These two tables are deliberately NOT scoped
  * by `ownerId`: the local leaderboard is a device-wide high-score table and a chart
