@@ -16,8 +16,8 @@ android {
     applicationId = "com.onsu.music"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.0.3"
+    versionCode = 5
+    versionName = "1.0.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -110,6 +110,8 @@ dependencies {
   implementation(libs.googleid)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.session)
+  // HLS: dự phòng cho mạng mà googlevideo cắt progressive stream (chỉ nghe được ~1MiB đầu)
+  implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.okhttp)

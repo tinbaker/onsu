@@ -27,11 +27,17 @@ import com.onsu.data.models.Track
 import com.onsu.data.models.TrackSource
 import com.onsu.data.models.UserProfile
 import com.onsu.data.remote.RemoteMusicCatalog
+import com.onsu.data.remote.LyricLine
+import com.onsu.data.remote.Lyrics
+import com.onsu.data.remote.LyricsSource
+import com.onsu.data.local.entities.LyricsEntity
 import com.onsu.data.remote.YouTubeMusicSource
 import com.onsu.i18n.tr
 import com.onsu.data.scanner.LocalMusicScanner
 import com.onsu.scoring.artistKey
 import com.onsu.scoring.genreKey
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -764,6 +770,115 @@ class MusicRepository(
     }
 
     /**
+     * Lời bài hát cho một bài, ưu tiên cache rồi mới gọi mạng.
+     *
+     * Hai nguồn theo thứ tự: YouTube Music (lời đồng bộ có mốc thời gian từng dòng,
+     * client IOS_MUSIC) rồi LRCLIB (nguồn mở, plain + synced). Kết quả cache trong
+     * Room (`lyrics`, v7) — lời cũ hơn 30 ngày được lấy lại vì nguồn có thể bổ sung.
+     * Bài không phải YouTube (nhạc trong máy) chưa hỗ trợ vì không có videoId.
+     */
+    suspend fun lyricsFor(track: Track): Lyrics? {
+        if (track.source != TrackSource.YOUTUBE || track.sourceId.isBlank()) return null
+
+        db.lyricsDao().get(track.sourceId)?.let { cached ->
+            // Kết quả rỗng ("none") hết hạn nhanh hơn (24h thay vì 30 ngày): nguồn có
+            // thể được đăng bổ sung, và không nên kẹt ở "không có lời" quá lâu. Đúng
+            // hướng này limusic cũng cache miss ngắn hạn (`lyrics_cache`).
+            val ttl = if (cached.source == "none") LYRICS_MISS_TTL_MS else LYRICS_CACHE_TTL_MS
+            val age = System.currentTimeMillis() - cached.fetchedAt
+            if (age < ttl) return decodeLyrics(cached)
+            // Hết hạn: xoá bản cũ rồi mạng lấy lại; mạng hỏng thì trả bản cũ vẫn hơn không.
+        }
+
+        val fetched = try {
+            // Chạy 9 nguồn theo thứ tự ưu tiên của limusic (2 đợt song song): YouTube
+            // timed → limusic → LRCLIB → lyricsplus → unison → boidu → netease → qq →
+            // kugou → plain. Bài hiếm có thể chỉ tồn tại ở đúng một nguồn.
+            LyricsSource.fetch(
+                videoId = track.sourceId,
+                title = track.title,
+                artist = track.artist,
+                album = track.album.takeIf { it.isNotBlank() && it != "Single" },
+                durationMs = track.durationMs
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("MusicRepository", "lyrics fetch failed", error)
+            null
+        } ?: run {
+            // Cache cả KẾT QUẢ RỖNG (ngắn hạn): không vậy thì mỗi lần mở Now Playing
+            // của một bài không có lời lại quét cả 9 nguồn (tối ưu worst case ~40s).
+            try {
+                db.lyricsDao().insert(
+                    LyricsEntity(
+                        videoId = track.sourceId,
+                        synced = false,
+                        source = "none",
+                        linesJson = "[]",
+                        fetchedAt = System.currentTimeMillis()
+                    )
+                )
+            } catch (error: Exception) {
+                Log.w("MusicRepository", "lyrics miss cache write failed", error)
+            }
+            return null
+        }
+
+        val entity = LyricsEntity(
+            videoId = track.sourceId,
+            synced = fetched.synced,
+            source = fetched.source,
+            linesJson = encodeLyrics(fetched),
+            fetchedAt = System.currentTimeMillis()
+        )
+        try {
+            db.lyricsDao().insert(entity)
+        } catch (error: Exception) {
+            Log.w("MusicRepository", "lyrics cache write failed", error)
+        }
+        return fetched
+    }
+
+    private fun encodeLyrics(lyrics: Lyrics): String {
+        val array = JSONArray()
+        for (line in lyrics.lines) {
+            val obj = JSONObject()
+                .put("t", line.timeMs ?: -1L)
+                .put("s", line.text)
+            // Mốc kết thúc dòng (nguồn cấp) quyết định vệt chạy chữ khớp nhạc; rơi mất
+            // nó qua cache thì lần mở sau vệt lại bò tới đầu dòng kế.
+            line.endTimeMs?.let { obj.put("e", it) }
+            array.put(obj)
+        }
+        return array.toString()
+    }
+
+    private fun decodeLyrics(entity: LyricsEntity): Lyrics {
+        val lines = mutableListOf<LyricLine>()
+        val array = JSONArray(entity.linesJson)
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val time = item.optLong("t", -1L)
+            val end = item.optLong("e", -1L)
+            val text = item.optString("s")
+            if (text.isNotBlank()) {
+                lines += LyricLine(
+                    timeMs = if (time >= 0) time else null,
+                    text = text,
+                    endTimeMs = if (end > time) end else null
+                )
+            }
+        }
+        return Lyrics(
+            source = entity.source,
+            synced = entity.synced && lines.isNotEmpty(),
+            lines = lines,
+            plainText = if (lines.isEmpty()) "" else lines.joinToString("\n") { it.text }
+        )
+    }
+
+    /**
      * Kho ứng viên lấy từ mạng.
      *
      * Không còn bước "đệm" bằng kho Creative Commons: trước đây khi nguồn chính trả về
@@ -778,6 +893,25 @@ class MusicRepository(
      * offline, không dựng gợi ý rác.
      */
     private suspend fun buildRemotePool(rotate: Boolean): List<Track> {
+        // Đã kết nối YouTube thì đề xuất lấy TRỰC TIẾP từ trang chủ YouTube Music
+        // (FEmusic_home — "Nghe lại", "Kết hợp cho bạn"...): đó là collaborative
+        // filtering của Google trên lịch sử nghe thật của người dùng, không phải seed
+        // thể loại tự dựng. Chưa kết nối thì giữ pool seed theo thể loại như cũ.
+        // Home trả quá ít bài (bố cục đổi / tài khoản mới) thì rơi về pool seed.
+        if (YouTubeMusicSource.hasAuthCookie()) {
+            val home = try {
+                YouTubeMusicSource.home(HOME_POOL_SIZE)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w("MusicRepository", "home feed failed, fallback to seeded pool", error)
+                emptyList()
+            }
+            val ready = home.filter { it.isPlayable && it.isResolvable() }.distinctBy { it.id }
+            if (ready.size >= HOME_POOL_MIN) {
+                return ready
+            }
+        }
         val pool = fetchRemoteCatalog(cachedSeedGenres, rotate)
             // Bài chưa có URL phát là chuyện bình thường với YouTube: URL chỉ lấy được
             // lúc bấm phát. Nên chỉ loại bài mà nguồn đánh dấu là không phát được.
@@ -810,6 +944,24 @@ class MusicRepository(
          * metadata thừa trong bộ nhớ.
          */
         private const val REMOTE_QUOTA = 120
+
+        /**
+         * Home feed (FEmusic_home) được tính là pool dùng được khi trả về ít nhất
+         * [HOME_POOL_MIN] bài phát được; ít hơn nghĩa là YouTube trả bố cục lạ hoặc
+         * tài khoản quá mới — rơi về pool seed theo thể loại như chưa đăng nhập.
+         */
+        private const val HOME_POOL_MIN = 8
+        private const val HOME_POOL_SIZE = 30
+
+        /**
+         * Lời bài hát cache lâu bao nhiêu thì lấy lại từ nguồn (nguồn có thể được
+         * người khác đăng bổ sung). 30 ngày đủ hiếm để không tốn request nhưng vẫn
+         * "tự lành" khi nguồn bổ sung lời.
+         */
+        private const val LYRICS_CACHE_TTL_MS = 30L * 24L * 60L * 60L * 1000L
+
+        /** Kết quả rỗng (không tìm thấy lời) được thử lại sau 24 giờ. */
+        private const val LYRICS_MISS_TTL_MS = 24L * 60L * 60L * 1000L
 
         /**
          * Log lần nghe được giữ bao nhiêu ngày.

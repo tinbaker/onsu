@@ -173,6 +173,9 @@ interface AppStrings {
     val youtubeLoginHint: String
     /** Hiện khi đã qua trang đăng nhập của Google và đang chờ đọc cookie tài khoản. */
     val youtubeLoginFinishing: String
+    val lyricsTitle: String
+    val lyricsLoading: String
+    val lyricsEmpty: String
     val youtubeSignOutAction: String
     /** Nhãn nút bật lại phiên YouTube sau khi đã ngắt kết nối. */
     val youtubeConnectAction: String
@@ -428,8 +431,12 @@ object EnglishStrings : AppStrings {
         "This is Google's official sign-in page, shown inside the app — the address above " +
             "proves it. Onsu never sees your password: Google verifies you directly and the " +
             "app receives only a session cookie, stored encrypted on this device, used solely " +
-            "to rank suggestions by your own YouTube Music taste."
+            "to rank suggestions by your own YouTube Music taste. First sign-in asks for your " +
+            "password once; after that Google shows your account and it's a one-tap choice."
     override val youtubeLoginFinishing = "Signed in. Reading your account…"
+    override val lyricsTitle = "Lyrics"
+    override val lyricsLoading = "Loading lyrics…"
+    override val lyricsEmpty = "No lyrics found for this track."
     override val youtubeSignOutAction = "Disconnect YouTube"
     override val youtubeConnectAction = "Connect YouTube"
     override val youtubeSignInSuccess = "Signed in to YouTube"
@@ -685,8 +692,12 @@ object VietnameseStrings : AppStrings {
         "Đây là trang đăng nhập chính thức của Google, mở ngay trong app — địa chỉ phía " +
             "trên là bằng chứng. Onsu không bao giờ thấy mật khẩu của bạn: Google xác thực " +
             "trực tiếp, app chỉ nhận lại một cookie phiên (được mã hoá trên máy) để gợi ý " +
-            "nhạc theo đúng gu YouTube Music của bạn."
+            "nhạc theo đúng gu YouTube Music của bạn. Lần đầu Google hỏi mật khẩu; các lần " +
+            "sau sẽ chỉ là chọn lại tài khoản — một chạm."
     override val youtubeLoginFinishing = "Đã đăng nhập. Đang đọc tài khoản…"
+    override val lyricsTitle = "Lời bài hát"
+    override val lyricsLoading = "Đang tải lời bài hát…"
+    override val lyricsEmpty = "Không tìm thấy lời bài hát."
     override val youtubeSignOutAction = "Ngắt kết nối YouTube"
     override val youtubeConnectAction = "Kết nối YouTube"
     override val youtubeSignInSuccess = "Đã đăng nhập YouTube"

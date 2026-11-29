@@ -91,6 +91,11 @@ class PlayerConnection(
             if (isPlaying) {
                 startPositionTicker()
             } else {
+                // Đóng băng mốc nội suy: sau pause, interpolatedPositionMs phải trả về
+                // đúng vị trí tick cuối chứ không cộng thêm thời gian trôi tiếp.
+                tickerRunning = false
+                tickerAnchorPositionMs = controller?.currentPosition?.coerceAtLeast(0L)
+                    ?: tickerAnchorPositionMs
                 positionTickerJob?.cancel()
             }
         }
@@ -762,6 +767,29 @@ class PlayerConnection(
         }
     }
 
+    /**
+     * Vị trí phát nội suy giữa các tick của position ticker (250 ms/lần là đủ cho
+     * thanh seek, nhưng quá thô cho hiệu ứng karaoke chạy chữ): lấy vị trí của tick
+     * gần nhất cộng khoảng thời gian thực đã trôi kể từ tick đó. Đang pause thì đóng
+     * băng ở giá trị tick cuối.
+     */
+    val interpolatedPositionMs: Long
+        get() {
+            val base = tickerAnchorPositionMs
+            return if (tickerRunning && tickerAnchorRealtimeMs > 0L) {
+                base + (android.os.SystemClock.elapsedRealtime() - tickerAnchorRealtimeMs)
+            } else base
+        }
+
+    @Volatile
+    private var tickerAnchorRealtimeMs: Long = 0L
+
+    @Volatile
+    private var tickerAnchorPositionMs: Long = 0L
+
+    @Volatile
+    private var tickerRunning: Boolean = false
+
     private fun startPositionTicker() {
         positionTickerJob?.cancel()
         positionTickerJob = scope.launch(Dispatchers.Main) {
@@ -772,6 +800,9 @@ class PlayerConnection(
                     val duration = player.duration.coerceAtLeast(0L)
                     _currentPositionMs.value = position
                     _durationMs.value = duration
+                    tickerAnchorPositionMs = position
+                    tickerAnchorRealtimeMs = android.os.SystemClock.elapsedRealtime()
+                    tickerRunning = true
                     // Giữ lại vị trí của bài ĐANG phát: lúc chuyển bài, player đã ở bài
                     // mới nên không đọc lại được giá trị của bài cũ nữa.
                     playedPositionMs = position

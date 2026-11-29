@@ -76,6 +76,7 @@ import com.onsu.data.models.Playlist
 import com.onsu.data.models.TasteLevel
 import com.onsu.data.models.Track
 import com.onsu.data.models.TrackSource
+import com.onsu.data.remote.Lyrics
 import com.onsu.data.models.UserProfile
 import com.onsu.data.network.NetworkMonitor
 import com.onsu.data.auth.YouTubeCredentialStore
@@ -353,6 +354,13 @@ fun MainAppHost(
     var isNowPlayingOpen by remember { mutableStateOf(false) }
 
     /**
+     * Lời bài hát của bài đang phát: tải một lần cho mỗi trackId (cache Room trong
+     * repository), đổi bài là nạp lại. Loading tách riêng để sheet hiện spinner.
+     */
+    var nowPlayingLyrics by remember { mutableStateOf<Lyrics?>(null) }
+    var lyricsLoading by remember { mutableStateOf(false) }
+
+    /**
      * Màn đăng nhập đang mở WebView vì người dùng bấm "Continue with Google".
      *
      * Khác với bấm "Connect YouTube" trong Settings: lần này đăng nhập xong phải vào
@@ -391,6 +399,33 @@ fun MainAppHost(
     var isOffline by remember { mutableStateOf(!NetworkMonitor.isOnline(context)) }
 
     val activeQueue by queueManager.queueState.collectAsState()
+    val activeQueueIndex by queueManager.currentIndex.collectAsState()
+
+    /**
+     * Bài đang phát, lấy từ StateFlow đã collect — **không** đọc `queueManager.currentTrack`.
+     *
+     * `currentTrack` là getter thường: đọc nó trong composition không tạo subscription,
+     * nên khi player tự chuyển bài (hết bài → bài kế) không có gì báo cho composition
+     * biết. Hậu quả thấy thật trên máy ảo: sheet Now Playing của bài remix vẫn hiện lời
+     * của ILLIT "Magnetic" vừa phát xong, và nút like/tải trỏ sai bài.
+     */
+    val playingTrack = activeQueue.getOrNull(activeQueueIndex)
+    val playingTrackId = playingTrack?.id
+
+    // Khoá theo id bài đang phát thật (StateFlow), nên hết bài tự chuyển là nạp lại lời.
+    LaunchedEffect(playingTrackId) {
+        nowPlayingLyrics = null
+        lyricsLoading = false
+        val track = playingTrack ?: return@LaunchedEffect
+        if (track.source != TrackSource.YOUTUBE) return@LaunchedEffect
+        lyricsLoading = true
+        val result = runCatching { repository.lyricsFor(track) }.getOrNull()
+        // Người dùng có thể đã đổi bài trong lúc chờ — chỉ áp dụng nếu vẫn là bài đó.
+        if (queueManager.currentTrack?.id == track.id) {
+            nowPlayingLyrics = result
+            lyricsLoading = false
+        }
+    }
     val activeStyle by queueManager.activeStyle.collectAsState()
     // Vì sao từng bài có mặt trong gợi ý — hiện ở dòng phụ của danh sách Discover.
     val recommendationReasons by queueManager.reasons.collectAsState()
@@ -1414,7 +1449,7 @@ fun MainAppHost(
                 currentScreen != AppScreen.GAME_RESULTS
             ) {
                 Column(modifier = Modifier.fillMaxWidth().background(MixtapeTokens.BgSurface)) {
-                    val curTrack = queueManager.currentTrack?.let { it.copy(isLiked = likedIds.contains(it.id)) }
+                    val curTrack = playingTrack?.let { it.copy(isLiked = likedIds.contains(it.id)) }
                     if (curTrack != null) {
                         MiniPlayer(
                             track = curTrack,
@@ -1586,7 +1621,24 @@ fun MainAppHost(
                         rememberSearch(query)
                         currentScreen = AppScreen.SEARCH
                     },
-                    onFetchSuggestions = { input -> repository.searchSuggestions(input) },
+                    onFetchSuggestions = { input ->
+                        // Gợi ý = (1) từ khoá bạn từng tìm khớp câu đang gõ (tối đa 2,
+                        // vì đó chắc chắn là cái bạn muốn) + (2) gợi ý của YouTube —
+                        // khi đã đăng nhập, YouTube xếp hạng theo chính lịch sử nghe của
+                        // người dùng. Gộp, bỏ trùng, giới hạn 8.
+                        val query = input.trim()
+                        val recent = recentSearches
+                            .filter {
+                                it.contains(query, ignoreCase = true) &&
+                                    !it.equals(query, ignoreCase = true)
+                            }
+                            .take(2)
+                        val remote = repository.searchSuggestions(input)
+                        val merged = recent + remote.filter { item ->
+                            recent.none { it.equals(item, ignoreCase = true) }
+                        }
+                        merged.distinctBy { it.lowercase() }.take(8)
+                    },
                     onOpenSettings = { currentScreen = AppScreen.SETTINGS }
                 )
 
@@ -1761,6 +1813,10 @@ fun MainAppHost(
                 )
 
                 AppScreen.YOUTUBE_LOGIN -> YouTubeLoginScreen(
+                    // Email đã biết từ hồ sơ Google trong app — điền sẵn vào trang đăng
+                    // nhập để người dùng chỉ gõ mật khẩu (hoặc chọn Prompt trên điện thoại).
+                    prefillEmail = youtubeIdentity?.email?.takeIf { it.isNotBlank() }
+                        ?: displayUser.email.takeIf { it.isNotBlank() },
                     onCookieCaptured = { cookie -> connectYouTube(cookie) },
                     onCancel = {
                         // Huỷ từ màn đăng nhập thì quay lại đúng chỗ đã mở nó.
@@ -1888,9 +1944,12 @@ fun MainAppHost(
                 currentScreen != AppScreen.GAME_LOADING &&
                 currentScreen != AppScreen.GAME_PLAY &&
                 currentScreen != AppScreen.GAME_RESULTS &&
-                queueManager.currentTrack != null
+                queueManager.currentTrack != null && playingTrack != null
             ) {
-                val curTrack = queueManager.currentTrack!!.let {
+                // `playingTrack` chứ không phải `queueManager.currentTrack`: khi player
+                // tự chuyển bài, getter thường không kích hoạt recomposition nên sheet
+                // sẽ vẽ lại bằng dữ liệu cũ (lời, trạng thái like/tải của bài trước).
+                val curTrack = playingTrack.let {
                     it.copy(
                         isLiked = likedIds.contains(it.id),
                         isDownloaded = downloadState.isDownloaded(it.id)
@@ -1911,6 +1970,9 @@ fun MainAppHost(
                     onToggleDownload = { toggleDownload(curTrack) },
                     isDownloading = downloadState.isDownloading(curTrack.id),
                     downloadProgress = downloadState.progressOf(curTrack.id) ?: 0f,
+                    lyrics = nowPlayingLyrics,
+                    lyricsLoading = lyricsLoading,
+                    positionProvider = { playerConnection.interpolatedPositionMs },
                     onPlayGame = {
                         // "This song is nice — let me play Onsu! with it."
                         gameTrack = curTrack

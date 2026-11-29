@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +38,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.runtime.LaunchedEffect
+
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
@@ -67,8 +71,12 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +95,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -97,6 +106,8 @@ import coil.request.ImageRequest
 import com.onsu.data.models.Playlist
 import com.onsu.data.models.TasteLevel
 import com.onsu.data.models.Track
+import com.onsu.data.remote.LyricLine
+import com.onsu.data.remote.Lyrics
 import com.onsu.data.models.TrackSource
 import com.onsu.game.chart.Difficulty
 import com.onsu.i18n.LocalStrings
@@ -630,7 +641,15 @@ fun NowPlayingSheet(
     isDownloading: Boolean = false,
     downloadProgress: Float = 0f,
     /** Jumps into Onsu! with this exact track. Null hides the shortcut. */
-    onPlayGame: (() -> Unit)? = null
+    onPlayGame: (() -> Unit)? = null,
+    /** Lời bài hát đã tải (cache/mạng). Null khi chưa tải được. */
+    lyrics: Lyrics? = null,
+    lyricsLoading: Boolean = false,
+    /**
+     * Vị trí phát nội suy mượt (giữa các tick 250ms) — dùng cho hiệu ứng karaoke
+     * chạy chữ. Null thì dùng `currentPosMs` thô.
+     */
+    positionProvider: (() -> Long)? = null
 ) {
     val strings = LocalStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -758,6 +777,68 @@ fun NowPlayingSheet(
                     textAlign = TextAlign.Center,
                     color = MixtapeTokens.StateWarn
                 )
+            }
+
+            // Lời bài hát: đồng bộ thì highlight theo vị trí phát (bấm dòng để seek),
+            // plain thì hiển thị văn bản. Không có lời → một dòng thông báo, không chiếm
+            // nhiều chỗ.
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = strings.lyricsTitle,
+                style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp),
+                color = MixtapeTokens.TextSecondary,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            when {
+                lyricsLoading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MixtapeTokens.AccentPrimary
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = strings.lyricsLoading,
+                            style = MixtapeTypography.labelSmall,
+                            color = MixtapeTokens.TextSecondary
+                        )
+                    }
+                }
+
+                lyrics == null -> {
+                    Text(
+                        text = strings.lyricsEmpty,
+                        style = MixtapeTypography.labelSmall,
+                        color = MixtapeTokens.TextSecondary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                lyrics.synced -> SyncedLyricsList(
+                    lines = lyrics.lines,
+                    isPlaying = isPlaying,
+                    positionProvider = positionProvider ?: { currentPosMs },
+                    onSeekLine = onSeek
+                )
+
+                else -> {
+                    Text(
+                        text = lyrics.plainText,
+                        style = MixtapeTypography.bodyMedium,
+                        color = MixtapeTokens.TextPrimary,
+                        maxLines = 14,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -1208,6 +1289,12 @@ private val GAME_PAD_GRID = arrayOf(
     intArrayOf(5, 4, 3)
 )
 
+/**
+ * Độ dài ước lượng cho dòng cuối khi nguồn không cấp mốc kết thúc: dòng cuối không có
+ * "đầu dòng kế" để chặn, nên nếu để trống thì vệt chạy chữ bò tới hết bài.
+ */
+private const val SWEEP_FALLBACK_LINE_MS = 5000L
+
 @Composable
 fun DifficultySegmented(
     /** Null means "nothing chosen yet": all four segments render unselected. */
@@ -1547,5 +1634,128 @@ class OverscrollAccumulator(private val thresholdPx: Float) {
 
     fun reset() {
         value = 0f
+    }
+}
+
+
+/**
+ * Danh sách lời đồng bộ: dòng đang phát tô màu nhấn, auto-scroll theo vị trí phát,
+ * bấm một dòng để seek tới đó. `positionMs` thay đổi 250 ms/lần từ position ticker.
+ */
+@Composable
+private fun SyncedLyricsList(
+    lines: List<LyricLine>,
+    isPlaying: Boolean,
+    positionProvider: () -> Long,
+    onSeekLine: (Long) -> Unit
+) {
+    val listState = rememberLazyListState()
+
+    // Vị trí phát cập nhật theo từng khung hình (16ms) từ provider nội suy — không
+    // phụ thuộc tick 250ms của player, nhờ vậy highlight và vệt chạy chữ trôi mượt
+    // đúng nhịp. Pause thì đóng băng ở vị trí hiện tại.
+    var framePositionMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(lines, isPlaying, positionProvider) {
+        while (isPlaying) {
+            withFrameNanos { }
+            framePositionMs = positionProvider()
+        }
+        framePositionMs = positionProvider()
+    }
+
+    val activeIndex = remember(framePositionMs, lines) {
+        var found = -1
+        for (i in lines.indices) {
+            val time = lines[i].timeMs ?: continue
+            if (time <= framePositionMs) found = i else break
+        }
+        found
+    }
+
+    // Vệt chạy chữ: đầu dòng đến vị trí phát hiện tại tô màu nhấn, phần còn lại mờ.
+    //
+    // Điểm kết thúc lấy từ mốc kết thúc THẬT của dòng khi nguồn có cấp (`endTimeMs`,
+    // limusic và TTML đều có). Trước đây luôn kéo dài tới đầu dòng kế: với nhạc có
+    // khoảng lặng dài giữa hai câu, vệt bò rất chậm và lệch hẳn so với giọng hát —
+    // người dùng thấy chữ "chạy không khớp nhạc". Không có endTimeMs mới ước lượng
+    // theo độ dài câu (không vượt quá đầu dòng kế).
+    val activeLine = lines.getOrNull(activeIndex)
+    val activeStart = activeLine?.timeMs ?: 0L
+    val nextStart = lines.getOrNull(activeIndex + 1)?.timeMs
+    val sweepEnd = activeLine?.endTimeMs
+        ?: nextStart
+        ?: (if (activeStart > 0L) activeStart + SWEEP_FALLBACK_LINE_MS else 0L)
+    val sweepFraction = if (activeIndex >= 0 && sweepEnd > activeStart) {
+        // Chặn ở 0.999 thay vì 1.0: hai color stop trùng vị trí trong brush gradient
+        // không cho kết quả ổn định, còn 0.999 mắt thường không phân biệt được.
+        ((framePositionMs - activeStart).toFloat() / (sweepEnd - activeStart).toFloat())
+            .coerceIn(0f, 0.999f)
+    } else {
+        0f
+    }
+    var lineWidthPx by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(activeIndex) {
+        if (activeIndex >= 0) {
+            if (activeIndex > 1) listState.animateScrollToItem(activeIndex - 1)
+            else listState.animateScrollToItem(0)
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(224.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MixtapeTokens.BgSurface)
+            .padding(vertical = 8.dp)
+    ) {
+        itemsIndexed(lines) { index, line ->
+            val active = index == activeIndex
+            val base = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { lineWidthPx = it.width.toLong() }
+                .clickable {
+                    line.timeMs?.let(onSeekLine)
+                }
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+            // Vệt chạy chữ chỉ có nghĩa khi bài đang chạy; pause thì hiện dòng hiện tại
+            // tô đặc để biết đang ở đâu, không để vệt đứng giữa dòng gây cảm giác treo.
+            if (active && isPlaying && lineWidthPx > 0L) {
+                val accent = MixtapeTokens.AccentPrimary
+                val dim = MixtapeTokens.TextSecondary
+                val stops = arrayOf(
+                    0f to accent,
+                    sweepFraction to accent,
+                    sweepFraction to dim,
+                    1f to dim,
+                )
+                Text(
+                    text = line.text,
+                    style = TextStyle(
+                        brush = Brush.horizontalGradient(
+                            colorStops = stops,
+                            startX = 0f,
+                            endX = lineWidthPx.toFloat(),
+                        ),
+                        fontSize = MixtapeTypography.bodyLarge.fontSize,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    modifier = base
+                )
+            } else {
+                Text(
+                    text = line.text,
+                    style = if (active) {
+                        MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                    } else {
+                        MixtapeTypography.bodyMedium
+                    },
+                    color = if (active) MixtapeTokens.AccentPrimary else MixtapeTokens.TextSecondary,
+                    modifier = base
+                )
+            }
+        }
     }
 }

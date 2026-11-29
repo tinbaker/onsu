@@ -237,3 +237,20 @@ data class GameScoreEntity(
     val playerName: String,
     val playedAt: Long = System.currentTimeMillis()
 )
+
+/**
+ * Lời bài hát đã lấy, cache theo videoId.
+ *
+ * `linesJson` là JSONArray các mục `{"t": <ms hoặc -1 nếu plain>, "s": "<nội dung dòng>"}` —
+ * encode/decode thủ công bằng org.json (không thêm thư viện serialization — cùng trade-off
+ * với định dạng chart của game). `fetchedAt` để làm mới lại lời sau một khoảng dài (nguồn
+ * lời có thể được người khác đăng bổ sung).
+ */
+@Entity(tableName = "lyrics")
+data class LyricsEntity(
+    @PrimaryKey val videoId: String,
+    val synced: Boolean,
+    val source: String,
+    val linesJson: String,
+    val fetchedAt: Long = System.currentTimeMillis()
+)

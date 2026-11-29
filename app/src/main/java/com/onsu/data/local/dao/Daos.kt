@@ -8,6 +8,7 @@ import com.onsu.data.local.entities.DownloadedTrackEntity
 import com.onsu.data.local.entities.GameChartEntity
 import com.onsu.data.local.entities.GameScoreEntity
 import com.onsu.data.local.entities.LikedTrackEntity
+import com.onsu.data.local.entities.LyricsEntity
 import com.onsu.data.local.entities.PlayEventEntity
 import com.onsu.data.local.entities.PlaybackSessionEntity
 import com.onsu.data.local.entities.PlaylistEntity
@@ -224,4 +225,13 @@ interface GameScoreDao {
 
     @Query("SELECT COUNT(*) FROM game_scores")
     suspend fun countAll(): Int
+}
+
+@Dao
+interface LyricsDao {
+    @Query("SELECT * FROM lyrics WHERE videoId = :videoId")
+    suspend fun get(videoId: String): LyricsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: LyricsEntity)
 }

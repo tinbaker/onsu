@@ -65,6 +65,12 @@ import com.onsu.ui.theme.MixtapeTypography
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YouTubeLoginScreen(
+    /**
+     * Email Google đã biết (từ lần đăng nhập app trước). Có thì trang đăng nhập của
+     * Google được mở với email điền sẵn — người dùng chỉ cần gõ mật khẩu, đỡ một bước
+     * và đỡ cảm giác "app lạ đòi đăng nhập từ đầu".
+     */
+    prefillEmail: String? = null,
     onCookieCaptured: (String) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -206,7 +212,7 @@ fun YouTubeLoginScreen(
                                 if (isYouTubeHost(url)) captureIfSignedIn()
                             }
                         }
-                        loadUrl(LOGIN_URL)
+                        loadUrl(loginUrl(prefillEmail))
                     }
                 }
             )
@@ -264,6 +270,17 @@ private fun isYouTubeHost(url: String?): Boolean {
 /** Trang bắt đầu: đăng nhập xong sẽ quay về đây, và đây là miền lấy cookie. */
 private const val LOGIN_URL =
     "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+
+/**
+ * URL đăng nhập, có thể điền sẵn email Google (`&Email=...` — tham số chuẩn của trang
+ * ServiceLogin) để bỏ qua bước gõ email. Không có email thì dùng URL gốc.
+ */
+private fun loginUrl(prefillEmail: String?): String {
+    val email = prefillEmail?.trim().orEmpty()
+    if (email.isBlank()) return LOGIN_URL
+    val encoded = android.net.Uri.encode(email)
+    return "$LOGIN_URL&Email=$encoded"
+}
 
 /**
  * Miền dùng để đọc cookie. Phải là `music.youtube.com` vì đó là host InnerTube gọi

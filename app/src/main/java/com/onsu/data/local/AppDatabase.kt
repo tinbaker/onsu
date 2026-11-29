@@ -10,6 +10,7 @@ import com.onsu.data.local.dao.DownloadDao
 import com.onsu.data.local.dao.GameChartDao
 import com.onsu.data.local.dao.GameScoreDao
 import com.onsu.data.local.dao.LikedTrackDao
+import com.onsu.data.local.dao.LyricsDao
 import com.onsu.data.local.dao.PlayEventDao
 import com.onsu.data.local.dao.PlaylistDao
 import com.onsu.data.local.dao.SessionDao
@@ -20,6 +21,7 @@ import com.onsu.data.local.entities.GUEST_OWNER_ID
 import com.onsu.data.local.entities.GameChartEntity
 import com.onsu.data.local.entities.GameScoreEntity
 import com.onsu.data.local.entities.LikedTrackEntity
+import com.onsu.data.local.entities.LyricsEntity
 import com.onsu.data.local.entities.PlayEventEntity
 import com.onsu.data.local.entities.PlaybackSessionEntity
 import com.onsu.data.local.entities.PlaylistEntity
@@ -38,9 +40,10 @@ import com.onsu.data.local.entities.UserEntity
         DownloadedTrackEntity::class,
         GameChartEntity::class,
         GameScoreEntity::class,
-        PlayEventEntity::class
+        PlayEventEntity::class,
+        LyricsEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -53,6 +56,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun gameChartDao(): GameChartDao
     abstract fun gameScoreDao(): GameScoreDao
     abstract fun playEventDao(): PlayEventDao
+    abstract fun lyricsDao(): LyricsDao
 
     companion object {
         @Volatile
@@ -246,6 +250,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `lyrics` (" +
+                        "`videoId` TEXT NOT NULL PRIMARY KEY, " +
+                        "`synced` INTEGER NOT NULL, `source` TEXT NOT NULL, " +
+                        "`linesJson` TEXT NOT NULL, `fetchedAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -258,7 +273,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_2_3,
                         MIGRATION_3_4,
                         MIGRATION_4_5,
-                        MIGRATION_5_6
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
                     )
                     .fallbackToDestructiveMigration()
                     .build()

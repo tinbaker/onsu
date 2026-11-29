@@ -299,7 +299,9 @@ object YouTubeMusicSource {
          * Giữ lại kết quả phép dò để tầng phát không phải dò lại lần nữa — mỗi
          * lần dò là một request, và bấm phát thì không nên tốn thêm round trip.
          */
-        val capped: Boolean = false
+        val capped: Boolean = false,
+        /** Luồng là HLS manifest (đường cứu khi progressive bị googlevideo cắt). */
+        val hls: Boolean = false
     )
 
     private data class CachedStream(
@@ -981,6 +983,160 @@ object YouTubeMusicSource {
         }
     }
 
+    // ---- Trang chủ YouTube Music (FEmusic_home) ----
+
+    /**
+     * Trang chủ YouTube Music — nguồn đề xuất cá nhân hoá khi đã đăng nhập.
+     *
+     * Đã đăng nhập: trả đúng các shelf của trang chủ YouTube Music web ("Nghe lại", "Kết hợp
+     * cho bạn", radio cá nhân...) — chính là những gì người dùng thấy trên trang chủ, thay vì
+     * dựng gợi ý thủ công từ thể loại seed. Chưa đăng nhập: YouTube trả shelf generic theo
+     * vùng, vẫn parse được — nơi gọi quyết định có dùng hay không.
+     *
+     * Hai hình dạng response đều xử lý: đã đăng nhập xếp bài trong `musicShelfRenderer`
+     * ([collectShelfTracks]), home ẩn danh/một số bố cục mới xếp bài trong
+     * `musicResponsiveListItemRenderer` rải rác ([collectResponsiveItems]) — cùng shape mà
+     * [parseListItem] đã đọc được qua probe.
+     */
+    suspend fun home(limit: Int = 30): List<Track> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("context", context(clientRemix()))
+            .put("browseId", "FEmusic_home")
+
+        val root = post("music.youtube.com", "browse", body, SEARCH_CLIENT_ID, SEARCH_CLIENT_VERSION, USER_AGENT)
+
+        val out = mutableListOf<Track>()
+        collectShelfTracks(root, out, limit)
+        if (out.size < limit) {
+            collectResponsiveItems(root, out, limit)
+        }
+        out.distinctBy { it.id }
+    }
+
+    /** Duyệt đệ quy mọi `musicResponsiveListItemRenderer` (hình dạng home ẩn danh). */
+    private fun collectResponsiveItems(node: Any?, out: MutableList<Track>, limit: Int) {
+        if (out.size >= limit) return
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicResponsiveListItemRenderer")?.let { row ->
+                    parseListItem(row)?.let { item ->
+                        if (out.none { t -> t.id == item.id }) out.add(item)
+                    }
+                }
+                for (key in node.keys()) collectResponsiveItems(node.opt(key), out, limit)
+            }
+            is JSONArray -> for (index in 0 until node.length()) {
+                collectResponsiveItems(node.opt(index), out, limit)
+            }
+        }
+    }
+
+    // ---- Lời bài hát (InnerTube) ----
+
+    /**
+     * Lời bài hát từ chính YouTube Music, hai bước như limusic (`lyrics.rs:791`):
+     *
+     * 1. `/next` (WEB_REMIX) tìm `browseId` có pageType `MUSIC_PAGE_TYPE_TRACK_LYRICS`
+     *    (dạng `MPLYt…`);
+     * 2. `browse` bằng client **IOS_MUSIC** (id 26) → `timedLyricsData[]` có mốc thời
+     *    gian từng dòng; không có timed thì browse lại bằng WEB_REMIX đọc
+     *    `musicDescriptionShelfRenderer` (lời plain, footer ghi nguồn).
+     *
+     * Client IOS_MUSIC gọi ẩn danh (limusic đánh dấu `loginSupported = false` cho
+     * client này). Nguồn YouTube bị chặn theo vùng thì nơi gọi rơi xuống LRCLIB.
+     */
+    suspend fun lyrics(videoId: String): Lyrics? = withContext(Dispatchers.IO) {
+        val browseId = lyricsBrowseId(videoId) ?: return@withContext null
+        timedLyrics(browseId) ?: plainLyrics(browseId)
+    }
+
+    /** Lời đồng bộ từ YouTube (client IOS_MUSIC) — LyricsSource gọi vào. */
+    suspend fun youtubeTimedLyrics(videoId: String): Lyrics? = timedLyrics(videoId)
+
+    /** Lời plain từ YouTube Music — LyricsSource gọi vào. */
+    suspend fun youtubePlainLyrics(videoId: String): Lyrics? = plainLyrics(videoId)
+
+    private fun lyricsBrowseId(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                val musicConfig = node.optJSONObject("browseEndpointContextSupportedConfigs")
+                    ?.optJSONObject("browseEndpointContextMusicConfig")
+                if (musicConfig?.optString("pageType") == "MUSIC_PAGE_TYPE_TRACK_LYRICS") {
+                    val id = node.optJSONObject("browseEndpoint")
+                        ?.optString("browseId").orEmpty()
+                    if (id.isNotBlank()) return id
+                }
+                for (key in node.keys()) lyricsBrowseId(node.opt(key))?.let { return it }
+            }
+            is JSONArray -> for (index in 0 until node.length()) {
+                lyricsBrowseId(node.opt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private suspend fun timedLyrics(browseId: String): Lyrics? = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("context", context(iosMusicClient()))
+            .put("browseId", browseId)
+        val root = post(
+            "music.youtube.com",
+            "browse",
+            body,
+            IOS_MUSIC_CLIENT_ID,
+            IOS_MUSIC_CLIENT_VERSION,
+            IOS_MUSIC_USER_AGENT,
+            setLogin = false
+        )
+        val lines = mutableListOf<LyricLine>()
+        collectTimedLines(root, lines)
+        if (lines.isEmpty()) null else Lyrics("youtube-timed", true, lines, "")
+    }
+
+    /** Thu mọi `timedLyricsData` có `cueRange`; mục không có cueRange (credit) bỏ qua. */
+    private fun collectTimedLines(node: Any?, out: MutableList<LyricLine>) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONArray("timedLyricsData")?.let { entries ->
+                    for (i in 0 until entries.length()) {
+                        val entry = entries.optJSONObject(i) ?: continue
+                        val text = entry.optString("lyricLine")
+                        if (text.isBlank()) continue
+                        val startMs = entry.optJSONObject("cueRange")
+                            ?.optString("startTimeMilliseconds")?.toLongOrNull() ?: continue
+                        out += LyricLine(startMs, text)
+                    }
+                }
+                for (key in node.keys()) collectTimedLines(node.opt(key), out)
+            }
+            is JSONArray -> for (index in 0 until node.length()) {
+                collectTimedLines(node.opt(index), out)
+            }
+        }
+    }
+
+    private suspend fun plainLyrics(browseId: String): Lyrics? = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("context", context(clientRemix()))
+            .put("browseId", browseId)
+        val root = post("music.youtube.com", "browse", body, SEARCH_CLIENT_ID, SEARCH_CLIENT_VERSION, USER_AGENT)
+        val shelf = findFirstObject(root, "musicDescriptionShelfRenderer") ?: return@withContext null
+        val text = shelf.optJSONObject("description")
+            ?.optJSONArray("runs")?.runTexts()?.joinToString("").orEmpty()
+        if (text.isBlank()) null else Lyrics("youtube", false, emptyList(), text)
+    }
+
+    /** Client IOS_MUSIC — bản_music iOS trả `timedLyricsData` cho endpoint browse lời bài hát. */
+    private fun iosMusicClient(): JSONObject = JSONObject()
+        .put("clientName", "IOS_MUSIC")
+        .put("clientVersion", "7.01.05")
+        .put("gl", regionCode())
+        .put("hl", languageCode())
+        .put("osName", "iOS")
+        .put("osVersion", "18.2.22C152")
+        .put("deviceMake", "Apple")
+        .put("deviceModel", "iPhone16,2")
+
     // ---- Lấy URL phát ----
 
     /**
@@ -1161,6 +1317,32 @@ object YouTubeMusicSource {
         val expires = streaming?.optString("expiresInSeconds")?.toLongOrNull() ?: DEFAULT_EXPIRY_SECONDS
         val sizeBytes = chosen.optString("contentLength").toLongOrNull() ?: 0L
         val capped = isStreamCapped(chosen.optString("url"), sizeBytes)
+        val hlsUrl = streaming?.optString("hlsManifestUrl").orEmpty()
+
+        // Stream progressive bị cắt (~1 MiB đầu) nhưng client có trả HLS manifest
+        // (VISIONOS/IOS trả cho phần lớn bài): chuyển sang HLS — các segment HLS
+        // không chịu mức cắt của format progressive, và Media3 phát HLS nguyên bản
+        // khi có module media3-exoplayer-hls. Đây là đường cứu chính cho mạng mà
+        // googlevideo siết stream không poToken (thường thấy trên mạng di động).
+        // Đường tải về KHÔNG dùng HLS: downloader cần byte trực tiếp của một container
+        // (mp4/webm), manifest HLS không phải tệp âm thanh.
+        if (capped && hlsUrl.isNotBlank() && preferContainer.isNullOrBlank()) {
+            Log.w(TAG, client.key + " progressive bị cap ~1MiB — dùng HLS manifest thay thế")
+            return@withContext ClientCandidate(
+                YouTubeStream(
+                    url = hlsUrl,
+                    mimeType = HLS_MIME_TYPE,
+                    sizeBytes = 0L,
+                    durationMs = chosen.optString("approxDurationMs").toLongOrNull() ?: 0L,
+                    expiresInSeconds = expires,
+                    clientKey = client.key,
+                    capped = false,
+                    hls = true
+                ),
+                capped = false
+            )
+        }
+
         val stream = YouTubeStream(
             url = chosen.optString("url"),
             mimeType = chosen.optString("mimeType"),
@@ -1614,6 +1796,15 @@ object YouTubeMusicSource {
     private const val RESOLVE_SKEW_MS = 30_000L
     private const val DEFAULT_EXPIRY_SECONDS = 21_540L
     private const val TAIL_PROBE_BYTES = 256L
+
+    /** MIME của HLS manifest — Media3 tự nhận diện khi có module media3-exoplayer-hls. */
+    const val HLS_MIME_TYPE = "application/x-mpegURL"
+
+    /** Client IOS_MUSIC (id 26) — dùng để lấy lời bài hát có mốc thời gian. */
+    private const val IOS_MUSIC_CLIENT_ID = 26
+    private const val IOS_MUSIC_CLIENT_VERSION = "7.01.05"
+    private const val IOS_MUSIC_USER_AGENT =
+        "com.google.ios.youtubemusic/7.01.05 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X;)"
     private const val SESSION_TTL_MS = 60L * 60L * 1000L
     private const val SHORT_SESSION_TTL_MS = 60L * 1000L
 
