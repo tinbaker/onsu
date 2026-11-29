@@ -158,7 +158,7 @@ Bẫy:
 | Lệnh | Kết quả |
 |---|---|
 | `:app:assembleDebug` | ✅ BUILD SUCCESSFUL, APK 23,7 MB |
-| `:app:testDebugUnitTest` | ⚠️ 201 test, **23 fail** — lỗi Robolectric native (`UnsatisfiedLinkError` SQLite), **có sẵn từ trước**, đã kiểm chứng bằng `git worktree` sạch ở commit `a5ed270` |
+| `:app:testDebugUnitTest` | ✅ **313 test, 0 fail** (29/11/2026, bản 1.0.4). Trước đây từng 23 fail vì `UnsatisfiedLinkError` SQLite khi chưa có kho Robolectric offline — dùng `-I roboinit.gradle` là hết |
 | Test tay trên emulator | ✅ tìm kiếm + phát YouTube, có cảnh báo khi bài bị cap |
 
 ---
