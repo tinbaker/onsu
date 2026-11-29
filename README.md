@@ -15,7 +15,7 @@ local files into recommendations**.
 - Pull down at the top of the home screen to reload recommendations.
 - The queue starts with 20 tracks; scrolling to the end appends 10 more.
 - Likes, playlists, taste profile and playback session are isolated per account
-  (`ownerId`; guests use `"guest"`), stored in Room v5 with exported schemas and
+  (`ownerId`; guests use `"guest"`), stored in Room v7 with exported schemas and
   explicit migrations.
 - Google Sign-In through Credential Manager, with a Guest mode always available.
 - English UI by default, Vietnamese switchable in Settings; Dark / Light
@@ -23,10 +23,15 @@ local files into recommendations**.
 - Playback via Media3 / ExoPlayer behind a `MediaSessionService`.
 - **YouTube as a second online source**: search the InnerTube API and stream from
   `googlevideo` through a chunked (bounded-range) `DataSource`, resolving playable
-  URLs on demand. Search-only by design — it never feeds the recommendation pool.
+  URLs on demand. When signed in, the recommendation pool is seeded from the
+  account's own `FEmusic_home` feed; signed out it falls back to keyword radio.
   See [README-YOUTUBE.md](README-YOUTUBE.md) and [docs/HUONG-DAN-YOUTUBE.md](docs/HUONG-DAN-YOUTUBE.md).
+- **Synchronised lyrics** in the Now Playing sheet, fetched from nine sources in
+  two parallel waves (YouTube timed lyrics, limusic, LRCLIB, LyricsPlus, Unison,
+  Boidu, Netease, QQ, Kugou) and cached in Room v7. The active line fills word by
+  word from each line's real end timestamp, not from the next line's start.
 - **Onsu!**, a rhythm mini-game: deterministic per-song charts, live score, SS–D grading, per-song leaderboards, synthesized hit sounds and optional beat vibration.
-- 299 unit tests covering queue scoring, account isolation, DB migration, downloads, chart generation, game scoring and the YouTube data source.
+- 313 unit tests covering queue scoring, account isolation, DB migration, downloads, chart generation, game scoring, lyric parsing and the YouTube data source.
 
 ## Requirements
 
@@ -114,6 +119,9 @@ them.
   [docs/HUONG-DAN-YOUTUBE.md](docs/HUONG-DAN-YOUTUBE.md) for the verified mechanism
   and its known limits (URLs expire after ~6 hours; without a poToken the server may
   cap a stream at roughly 1 MiB, which the app detects and warns about).
+- Lyrics: YouTube Music timed lyrics, plus the public endpoints of
+  [LRCLIB](https://lrclib.net), limusic, LyricsPlus, Unison, Boidu, Netease,
+  QQ Music and Kugou, in that order. Only lyrics are read; no account is used.
 - Fallback demo audio: [SoundHelix](https://www.soundhelix.com/audio-examples)
   Creative Commons sample MP3s.
 - Fallback artwork: [Picsum Photos](https://picsum.photos).
