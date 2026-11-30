@@ -1,12 +1,16 @@
 package com.onsu.ui.screens
 
 import android.annotation.SuppressLint
+import android.accounts.AccountManager
+import android.app.Activity
 import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +29,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -106,6 +112,53 @@ fun YouTubeLoginScreen(
      */
     var currentHost by remember { mutableStateOf<String?>(null) }
 
+    // Email dùng để mở trang đăng nhập. Có sẵn (tài khoản YouTube cũ hoặc tài
+    // khoản Google vừa đăng nhập app) thì dùng luôn; chưa có thì mở bộ chọn tài
+    // khoản của hệ thống — cùng danh sách tài khoản Google mà các app khác thấy.
+    // Đây không phải quyền đọc danh bạ: `newChooseAccountIntent` mở UI của hệ
+    // thống và chỉ trả về đúng tài khoản người dùng chọn, không cần GET_ACCOUNTS.
+    var loginEmail by remember {
+        mutableStateOf(prefillEmail?.trim()?.takeIf { it.isNotBlank() })
+    }
+
+    val accountPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { loginEmail = it }
+        }
+    }
+
+    fun openAccountPicker() {
+        val intent = AccountManager.newChooseAccountIntent(
+            null,
+            null,
+            arrayOf("com.google"),
+            true,
+            null,
+            null,
+            null,
+            null
+        )
+        runCatching { accountPicker.launch(intent) }
+    }
+
+    // Chưa biết tài khoản nào thì hỏi ngay khi mở màn: người dùng thấy tên tài
+    // khoản của mình trước khi nhìn thấy trang Google, thay vì một ô email trống.
+    LaunchedEffect(Unit) {
+        if (loginEmail == null) openAccountPicker()
+    }
+
+    // Email có thể đến muộn (đọc danh tính YouTube sau khi màn hình đã mở). Chỉ điền
+    // khi người dùng chưa chọn tài khoản nào — không ghi đè lựa chọn của họ.
+    LaunchedEffect(prefillEmail) {
+        val email = prefillEmail?.trim()?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (loginEmail == null) loginEmail = email
+    }
+
     // **Không xoá kho cookie của WebView khi rời màn hình.** Đây từng là nguyên nhân
     // chính của "lần nào cũng phải gõ lại email/mật khẩu": kho cookie của WebView là
     // thứ duy nhất giữ phiên Google *bên trong app*, và xoá nó biến mỗi lần mở màn
@@ -158,6 +211,17 @@ fun YouTubeLoginScreen(
                 color = MixtapeTokens.TextPrimary,
                 modifier = Modifier.weight(1f)
             )
+            // Đổi tài khoản: mở lại bộ chọn của hệ thống. Cần thiết vì người dùng
+            // có thể đã chọn nhầm, hoặc muốn dùng một tài khoản YouTube khác với
+            // tài khoản Google đang đăng nhập app.
+            TextButton(
+                onClick = { openAccountPicker() },
+                enabled = !captured,
+                modifier = Modifier.testTag("youtube_login_switch")
+            ) {
+                Text(strings.change, color = MixtapeTokens.TextSecondary)
+            }
+
             // Vẫn giữ nút "Xong": có trường hợp trang không tải xong được (mạng chập
             // chỏn ngay sau khi Google chuyển hướng) nhưng cookie đã có sẵn.
             TextButton(
@@ -192,9 +256,12 @@ fun YouTubeLoginScreen(
         }
 
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize().testTag("youtube_login_webview"),
-                factory = { viewContext ->
+            // Đổi email thì dựng lại WebView: URL `login_hint` chỉ được đọc lúc
+            // `loadUrl`, không tự cập nhật khi state đổi.
+            key(loginEmail) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize().testTag("youtube_login_webview"),
+                    factory = { viewContext ->
                     WebView(viewContext).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -234,10 +301,11 @@ fun YouTubeLoginScreen(
                         // (xem chú thích ở `BackHandler`), Google sẽ thấy phiên của lần
                         // đăng nhập trước và mở thẳng danh sách "Chọn tài khoản" — đúng
                         // cái người dùng mong đợi, thay vì bắt gõ lại email.
-                        loadUrl(loginUrl(prefillEmail))
+                        loadUrl(loginUrl(loginEmail))
                     }
                 }
-            )
+                )
+            }
 
             if (isLoading) {
                 Box(
@@ -294,14 +362,16 @@ private const val LOGIN_URL =
     "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
 /**
- * URL đăng nhập, có thể điền sẵn email Google (`&Email=...` — tham số chuẩn của trang
- * ServiceLogin) để bỏ qua bước gõ email. Không có email thì dùng URL gốc.
+ * URL đăng nhập, có thể điền sẵn tài khoản bằng `login_hint` — tham số chuẩn của
+ * trang đăng nhập Google. Không dùng `Email=`: tham số đó đưa thẳng vào ô mật khẩu
+ * của đúng email và bỏ qua danh sách tài khoản mà WebView đang giữ. `login_hint`
+ * chỉ gợi ý tài khoản, Google vẫn hiện trang "Chọn tài khoản" bình thường.
  */
 private fun loginUrl(prefillEmail: String?): String {
     val email = prefillEmail?.trim().orEmpty()
     if (email.isBlank()) return LOGIN_URL
     val encoded = android.net.Uri.encode(email)
-    return "$LOGIN_URL&Email=$encoded"
+    return "$LOGIN_URL&login_hint=$encoded"
 }
 
 /**

@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +46,8 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -62,6 +65,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -69,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -76,7 +81,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +122,7 @@ import com.onsu.game.chart.Difficulty
 import com.onsu.i18n.LocalStrings
 import com.onsu.i18n.difficultyLabel
 import com.onsu.i18n.tasteLabel
+import com.onsu.player.KaraokeMode
 import com.onsu.ui.DownloadUiState
 import com.onsu.ui.theme.MixtapeTokens
 import com.onsu.ui.theme.MixtapeTypography
@@ -654,6 +664,8 @@ fun NowPlayingSheet(
     val strings = LocalStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
+    var showFullLyrics by remember { mutableStateOf(false) }
+    val vocalsRemoved by KaraokeMode.enabled.collectAsState()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -672,6 +684,17 @@ fun NowPlayingSheet(
         },
         modifier = Modifier.testTag("now_playing_sheet")
     ) {
+        if (showFullLyrics && lyrics?.synced == true) {
+            FullLyricsPage(
+                lines = lyrics.lines,
+                isPlaying = isPlaying,
+                positionProvider = positionProvider ?: { currentPosMs },
+                vocalsRemoved = vocalsRemoved,
+                onToggleVocals = { KaraokeMode.toggle() },
+                onSeekLine = onSeek,
+                onBack = { showFullLyrics = false }
+            )
+        } else {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
@@ -822,11 +845,11 @@ fun NowPlayingSheet(
                     )
                 }
 
-                lyrics.synced -> SyncedLyricsList(
+                lyrics.synced -> LyricsPreview(
                     lines = lyrics.lines,
                     isPlaying = isPlaying,
                     positionProvider = positionProvider ?: { currentPosMs },
-                    onSeekLine = onSeek
+                    onOpenFull = { showFullLyrics = true }
                 )
 
                 else -> {
@@ -834,11 +857,45 @@ fun NowPlayingSheet(
                         text = lyrics.plainText,
                         style = MixtapeTypography.bodyMedium,
                         color = MixtapeTokens.TextPrimary,
-                        maxLines = 14,
+                        maxLines = 6,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+            }
+
+            // Karaoke: triệt giọng hát ở giữa. Chỉ hiện khi có lời đồng bộ — ngoài
+            // ngữ cảnh hát theo thì nút này chỉ làm người dùng bối rối.
+            if (lyrics?.synced == true && lyrics.lines.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { KaraokeMode.toggle() },
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.testTag("vocal_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (vocalsRemoved) Icons.Default.MicOff else Icons.Default.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (vocalsRemoved) strings.vocalOn else strings.vocalOff,
+                            style = MixtapeTypography.labelSmall.inheritColor
+                        )
+                    }
+                }
+                Text(
+                    text = strings.vocalHint,
+                    style = MixtapeTypography.labelSmall,
+                    color = MixtapeTokens.TextSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -985,6 +1042,7 @@ fun NowPlayingSheet(
                     )
                 }
             }
+        }
         }
     }
 
@@ -1639,6 +1697,204 @@ class OverscrollAccumulator(private val thresholdPx: Float) {
 
 
 /**
+ * Một dòng lời ngay trong player, thay cho cả khối lời cuộn.
+ *
+ * Dòng này cập nhật theo từng khung hình và tô từng từ khi nguồn có timing; gạt
+ * sang phải (hoặc chạm) mở màn lời đầy đủ. Danh sách đầy đủ vẫn nằm trong
+ * [SyncedLyricsList], chỉ không chiếm chỗ trên màn player nữa.
+ */
+@Composable
+private fun LyricsPreview(
+    lines: List<LyricLine>,
+    isPlaying: Boolean,
+    positionProvider: () -> Long,
+    onOpenFull: () -> Unit
+) {
+    val strings = LocalStrings.current
+    val density = LocalDensity.current
+    val swipeThreshold = with(density) { 48.dp.toPx() }
+    var framePositionMs by remember { mutableLongStateOf(0L) }
+    var dragTotal by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(lines, isPlaying, positionProvider) {
+        while (isPlaying) {
+            withFrameNanos { }
+            framePositionMs = positionProvider()
+        }
+        framePositionMs = positionProvider()
+    }
+
+    val activeIndex = activeLyricIndex(lines, framePositionMs)
+    val activeLine = lines.getOrNull(activeIndex)
+    val displayLine = activeLine ?: lines.firstOrNull()
+    val accent = MixtapeTokens.AccentPrimary
+    val dim = MixtapeTokens.TextSecondary
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(lines, swipeThreshold) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
+                    onDragEnd = {
+                        if (dragTotal > swipeThreshold) onOpenFull()
+                    }
+                )
+            }
+            .clickable { onOpenFull() }
+            .testTag("lyrics_preview")
+    ) {
+        Text(
+            text = when {
+                displayLine == null -> AnnotatedString("")
+                displayLine.words.isNotEmpty() ->
+                    annotatedLyricLine(displayLine, framePositionMs, accent, dim)
+                else -> AnnotatedString(displayLine.text)
+            },
+            style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = when {
+                activeLine == null -> MixtapeTokens.TextSecondary
+                activeLine.words.isNotEmpty() -> Color.Unspecified
+                else -> accent
+            },
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        )
+        Text(
+            text = strings.lyricsPreviewHint,
+            style = MixtapeTypography.labelSmall,
+            color = MixtapeTokens.TextSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/**
+ * Màn lời đầy đủ, nằm ngay trong sheet để giữ nhạc đang phát.
+ *
+ * Mở từ dòng lời bằng gạt sang phải; gạt sang phải lần nữa để quay lại player.
+ * Chạm một câu để tua — cùng hành vi với danh sách lời cũ.
+ */
+@Composable
+private fun FullLyricsPage(
+    lines: List<LyricLine>,
+    isPlaying: Boolean,
+    positionProvider: () -> Long,
+    vocalsRemoved: Boolean,
+    onToggleVocals: () -> Unit,
+    onSeekLine: (Long) -> Unit,
+    onBack: () -> Unit
+) {
+    val strings = LocalStrings.current
+    val density = LocalDensity.current
+    val swipeThreshold = with(density) { 48.dp.toPx() }
+    var dragTotal by remember { mutableStateOf(0f) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 520.dp, max = 720.dp)
+            .pointerInput(swipeThreshold) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
+                    onDragEnd = {
+                        if (dragTotal > swipeThreshold) onBack()
+                    }
+                )
+            }
+            .testTag("lyrics_full_page")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("lyrics_back")) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = strings.close,
+                    tint = MixtapeTokens.TextPrimary
+                )
+            }
+            Text(
+                text = strings.lyricsTitle,
+                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MixtapeTokens.TextPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onToggleVocals, modifier = Modifier.size(48.dp).testTag("lyrics_vocal_toggle")) {
+                Icon(
+                    imageVector = if (vocalsRemoved) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = if (vocalsRemoved) strings.vocalOn else strings.vocalOff,
+                    tint = if (vocalsRemoved) MixtapeTokens.AccentPrimary else MixtapeTokens.TextPrimary
+                )
+            }
+        }
+
+        SyncedLyricsList(
+            lines = lines,
+            isPlaying = isPlaying,
+            positionProvider = positionProvider,
+            onSeekLine = onSeekLine,
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        )
+
+        Text(
+            text = strings.lyricsFullHint,
+            style = MixtapeTypography.labelSmall,
+            color = MixtapeTokens.TextSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        )
+    }
+}
+
+/** Chỉ số dòng đang hát tại [positionMs]; -1 khi chưa tới dòng đầu. */
+internal fun activeLyricIndex(lines: List<LyricLine>, positionMs: Long): Int {
+    var found = -1
+    for (i in lines.indices) {
+        val time = lines[i].timeMs ?: continue
+        if (time <= positionMs) found = i else break
+    }
+    return found
+}
+
+/**
+ * Dựng chuỗi lời với màu từng từ theo mốc thời gian của chính từ đó.
+ *
+ * Đây là phần sửa lỗi "chữ chạy không khớp": trước đây cả câu dùng một vệt
+ * gradient chia đều theo thời lượng dòng, nên chữ chạy nhanh/chậm hơn giọng hát.
+ */
+internal fun annotatedLyricLine(
+    line: LyricLine,
+    positionMs: Long,
+    sungColor: Color,
+    pendingColor: Color
+): AnnotatedString {
+    if (line.words.isEmpty()) return AnnotatedString(line.text)
+    // Nguồn Apple/KPOE tách từng âm tiết: "conver" + "sation" (không cách) nhưng
+    // "And " + "you " (có cách ở cuối từ). Nếu dữ liệu đã mang khoảng trắng thì
+    // ghép nguyên văn; nếu không, tự thêm một dấu cách giữa các từ.
+    val wordsCarrySpacing = line.words.any { word -> word.text.any { it.isWhitespace() } }
+    val separator = if (!wordsCarrySpacing && line.text.contains(' ')) " " else ""
+    return buildAnnotatedString {
+        line.words.forEachIndexed { index, word ->
+            if (index > 0) append(separator)
+            withStyle(
+                SpanStyle(color = if (positionMs >= word.timeMs) sungColor else pendingColor)
+            ) {
+                append(word.text)
+            }
+        }
+    }
+}
+
+/**
  * Danh sách lời đồng bộ: dòng đang phát tô màu nhấn, auto-scroll theo vị trí phát,
  * bấm một dòng để seek tới đó. `positionMs` thay đổi 250 ms/lần từ position ticker.
  */
@@ -1647,7 +1903,8 @@ private fun SyncedLyricsList(
     lines: List<LyricLine>,
     isPlaying: Boolean,
     positionProvider: () -> Long,
-    onSeekLine: (Long) -> Unit
+    onSeekLine: (Long) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
 
@@ -1664,12 +1921,7 @@ private fun SyncedLyricsList(
     }
 
     val activeIndex = remember(framePositionMs, lines) {
-        var found = -1
-        for (i in lines.indices) {
-            val time = lines[i].timeMs ?: continue
-            if (time <= framePositionMs) found = i else break
-        }
-        found
+        activeLyricIndex(lines, framePositionMs)
     }
 
     // Vệt chạy chữ: đầu dòng đến vị trí phát hiện tại tô màu nhấn, phần còn lại mờ.
@@ -1704,9 +1956,8 @@ private fun SyncedLyricsList(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(224.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MixtapeTokens.BgSurface)
             .padding(vertical = 8.dp)
@@ -1720,9 +1971,23 @@ private fun SyncedLyricsList(
                     line.timeMs?.let(onSeekLine)
                 }
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-            // Vệt chạy chữ chỉ có nghĩa khi bài đang chạy; pause thì hiện dòng hiện tại
-            // tô đặc để biết đang ở đâu, không để vệt đứng giữa dòng gây cảm giác treo.
-            if (active && isPlaying && lineWidthPx > 0L) {
+            // Có timing từng từ thì tô đúng từ đang hát; không có mới rơi về vệt
+            // chạy chữ theo thời lượng dòng.
+            if (active && line.words.isNotEmpty()) {
+                Text(
+                    text = annotatedLyricLine(
+                        line = line,
+                        positionMs = framePositionMs,
+                        sungColor = MixtapeTokens.AccentPrimary,
+                        pendingColor = MixtapeTokens.TextSecondary
+                    ),
+                    style = TextStyle(
+                        fontSize = MixtapeTypography.bodyLarge.fontSize,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    modifier = base
+                )
+            } else if (active && isPlaying && lineWidthPx > 0L) {
                 val accent = MixtapeTokens.AccentPrimary
                 val dim = MixtapeTokens.TextSecondary
                 val stops = arrayOf(

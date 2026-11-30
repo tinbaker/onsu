@@ -16,13 +16,29 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
+ * Một từ/âm tiết trong dòng, khi nguồn cấp mốc thời gian riêng.
+ *
+ * Karaoke theo **dòng** chỉ biết câu bắt đầu lúc nào; tô đều cả câu làm chữ chạy
+ * trước/sau giọng hát. TTML của Apple/boidu và `syllabus[]` của lyricsplus có mốc
+ * từng từ — dùng mốc đó thì chữ sáng đúng lúc ca sĩ hát từ đó.
+ */
+data class LyricWord(val timeMs: Long, val endTimeMs: Long? = null, val text: String)
+
+/**
  * Một dòng lời bài hát; [timeMs] = null nghĩa là bản không đồng bộ (plain text).
  *
  * [endTimeMs] là mốc dòng kết thúc, chỉ có ở nguồn cấp (limusic `end_time_ms`, TTML
  * `end=`). Dùng để vệt chạy chữ chạy hết dòng rồi mới đứng, thay vì kéo dài vệt qua
  * cả khoảng lặng tới đầu dòng kế — kéo dài như vậy làm chữ bò rất chậm và lệch nhạc.
+ *
+ * [words] rỗng khi nguồn chỉ có mốc dòng; UI rơi về vệt chạy chữ theo dòng.
  */
-data class LyricLine(val timeMs: Long?, val text: String, val endTimeMs: Long? = null)
+data class LyricLine(
+    val timeMs: Long?,
+    val text: String,
+    val endTimeMs: Long? = null,
+    val words: List<LyricWord> = emptyList()
+)
 
 /**
  * Lời bài hát đã lấy được.
@@ -62,6 +78,11 @@ object LyricsSource {
     private const val UA = "Onsu/1.0 (Android; BTL CO3043)"
     private const val MATCH_TOLERANCE_MS = 5000L
     private const val PROVIDER_TIMEOUT_MS = 8000L
+    /** Cửa sổ chờ nguồn có mốc từng từ khi đã có bản đồng bộ theo dòng. */
+    private const val WORD_TIMEOUT_MS = 3500L
+
+    /** Bản lời có mốc thời gian riêng cho từng từ — điều kiện để karaoke tô đúng chữ. */
+    private fun Lyrics.hasWordTiming(): Boolean = lines.any { it.words.isNotEmpty() }
 
     /**
      * Gọi tất cả nguồn. Ưu tiên chọn lời đồng bộ theo thứ tự nguồn; không nguồn nào
@@ -94,7 +115,33 @@ object LyricsSource {
                 if (result.synced && bestSynced == null) bestSynced = result
                 if (!result.synced && firstPlain == null) firstPlain = result
             }
-            if (bestSynced != null) return@coroutineScope bestSynced
+
+            // Nguồn nhanh có lời đồng bộ nhưng chỉ mốc dòng. Thử thêm hai nguồn có
+            // mốc từng từ (lyricsplus, boidu) trong một cửa sổ ngắn: nếu có, karaoke
+            // tô đúng chữ; nếu không, dùng bản dòng ngay thay vì bắt người dùng chờ.
+            if (bestSynced != null) {
+                if (bestSynced.hasWordTiming()) return@coroutineScope bestSynced
+                val wordSources = listOf(
+                    async { withTimeoutOrNull(WORD_TIMEOUT_MS) { lyricsplus(title, artist, album, durationMs) } },
+                    async { withTimeoutOrNull(WORD_TIMEOUT_MS) { boidu(title, artist, album, durationMs) } },
+                )
+                var bestWordTimed: Lyrics? = null
+                for (deferred in wordSources) {
+                    val result = try {
+                        deferred.await()
+                    } catch (error: TimeoutCancellationException) {
+                        null
+                    } catch (error: Exception) {
+                        null
+                    } ?: continue
+                    if (result.synced && result.hasWordTiming()) {
+                        bestWordTimed = result
+                        break
+                    }
+                }
+                wordSources.forEach { it.cancel() }
+                return@coroutineScope bestWordTimed ?: bestSynced
+            }
 
             val slow = listOf(
                 async { withTimeoutOrNull(PROVIDER_TIMEOUT_MS) { lyricsplus(title, artist, album, durationMs) } },
@@ -105,6 +152,7 @@ object LyricsSource {
                 async { withTimeoutOrNull(PROVIDER_TIMEOUT_MS) { kugou(title, artist, durationMs) } },
                 async { withTimeoutOrNull(PROVIDER_TIMEOUT_MS) { youtubePlain(videoId) } },
             )
+            var bestWordSynced: Lyrics? = null
             for (deferred in slow) {
                 val result = try {
                     deferred.await()
@@ -113,10 +161,13 @@ object LyricsSource {
                 } catch (error: Exception) {
                     null
                 } ?: continue
+                if (result.synced && result.hasWordTiming() && bestWordSynced == null) {
+                    bestWordSynced = result
+                }
                 if (result.synced && bestSynced == null) bestSynced = result
                 if (!result.synced && firstPlain == null) firstPlain = result
             }
-            bestSynced ?: firstPlain
+            bestWordSynced ?: bestSynced ?: firstPlain
         }
     }
 
@@ -177,28 +228,70 @@ object LyricsSource {
             if (durationMs > 0) append("&duration=").append(durationMs / 1000)
         }
         val json = fetchJson(url) as? JSONObject ?: return null
-        val lyricsArray = json.optJSONObject("data")?.optJSONArray("lyrics") ?: return null
+        return parseLyricsPlus(json, durationMs)
+    }
+
+    /**
+     * Parse response lyricsplus/KPOE. Tách khỏi phần mạng để test được bằng fixture.
+     *
+     * API v2 trả `lyrics` ở **gốc**; một số bản cũ bọc trong `data`. Đọc cả hai
+     * để nguồn không im lặng bỏ qua chỉ vì đổi hình dạng response.
+     */
+    internal fun parseLyricsPlus(json: JSONObject, durationMs: Long): Lyrics? {
+        val data = json.optJSONObject("data")
+        val lyricsArray = data?.optJSONArray("lyrics")
+            ?: json.optJSONArray("lyrics")
+            ?: return null
         val lines = mutableListOf<LyricLine>()
         for (i in 0 until lyricsArray.length()) {
             val entry = lyricsArray.optJSONObject(i) ?: continue
-            val timeMs = entry.optDouble("time", Double.NaN).toLong()
-            if (timeMs <= 0L && i > 0) continue
+            val lineTime = entry.optLong("time", entry.optDouble("time", -1.0).toLong())
+            if (lineTime <= 0L && i > 0) continue
+            val lineDuration = entry.optLong("duration", 0L)
             val syllabus = entry.optJSONArray("syllabus")
+            val words = mutableListOf<LyricWord>()
             val text = if (syllabus != null) {
                 buildString {
                     for (j in 0 until syllabus.length()) {
                         val syl = syllabus.optJSONObject(j) ?: continue
-                        append(syl.optString("text"))
+                        val wordText = syl.optString("text")
+                        append(wordText)
+                        val wordTime = syl.optLong("time", -1L)
+                        val wordDuration = syl.optLong("duration", 0L)
+                        if (wordTime >= 0 && wordText.isNotBlank()) {
+                            words += LyricWord(
+                                timeMs = wordTime,
+                                endTimeMs = if (wordDuration > 0) wordTime + wordDuration else null,
+                                // Giữ nguyên khoảng trắng cuối từ: syllabus tách âm tiết
+                                // trong cùng một từ ("conver" + "sation") không có dấu
+                                // cách, còn giữa hai từ thì có. Trim ở đây sẽ làm UI
+                                // ghép sai thành "conver sation".
+                                text = wordText
+                            )
+                        }
                     }
                 }.trim()
             } else {
                 entry.optString("text").trim()
             }
-            if (text.isNotBlank()) lines += LyricLine(timeMs, text)
+            if (text.isBlank()) continue
+            val sortedWords = words.sortedBy { it.timeMs }
+            val start = if (lineTime > 0) lineTime else sortedWords.firstOrNull()?.timeMs ?: continue
+            val end = when {
+                lineDuration > 0 -> start + lineDuration
+                sortedWords.isNotEmpty() -> sortedWords.last().endTimeMs ?: sortedWords.last().timeMs
+                else -> 0L
+            }
+            lines += LyricLine(
+                timeMs = start,
+                text = text,
+                endTimeMs = if (end > start) end else null,
+                words = sortedWords
+            )
         }
         if (lines.size < 2) return null
         // KPOE trả theo ms tuyệt đối; đối chiếu tổng thời lượng nếu biết.
-        val meta = json.optJSONObject("data")?.optJSONObject("metadata")
+        val meta = data?.optJSONObject("metadata") ?: json.optJSONObject("metadata")
         val total = parseTimeToMs(meta?.optString("totalDuration").orEmpty())
         if (durationMs > 0 && total > 0 && kotlin.math.abs(total - durationMs) > MATCH_TOLERANCE_MS) {
             return null
@@ -480,10 +573,16 @@ object LyricsSource {
             return Lyrics(source, true, lrcLines, "")
         }
 
-        if (trimmed.contains("<p ") && trimmed.contains("begin=")) {
+        if (trimmed.contains("<tt") || (trimmed.contains("<p ") && trimmed.contains("begin="))) {
             val ttmlLines = parseTtml(trimmed)
             if (ttmlLines.isNotEmpty()) {
                 return Lyrics(source, true, ttmlLines, "")
+            }
+            // TTML không đồng bộ (itunes:timing="None") vẫn là XML: hiển thị nguyên
+            // văn thẻ ra UI là lỗi. Bỏ thẻ, giữ từng <p> thành một dòng.
+            val plainFromTtml = ttmlPlainText(trimmed)
+            if (plainFromTtml.isNotBlank()) {
+                return Lyrics(source, false, emptyList(), plainFromTtml)
             }
         }
 
@@ -493,15 +592,17 @@ object LyricsSource {
     }
 
     /**
-     * TTML/Apple AAML ở mức phổ biến: mỗi `<p begin="...">…</p>` là một dòng; thời gian
-     * hỗ trợ H:MM:SS.mmm / MM:SS.mmm / giây lẻ; nội dung bỏ tag, tách từ cách nhau bằng
-     * khoảng trắng.
+     * TTML/Apple AAML: mỗi `<p begin="...">` là một dòng. Nếu trong dòng có
+     * `<span begin="..." end="...">từ</span>` (Apple/boidu đánh dấu `timing="Word"`)
+     * thì đọc luôn mốc từng từ để karaoke tô đúng chữ đang hát; không có span thì
+     * chỉ còn mốc dòng như trước.
      */
     private fun parseTtml(ttml: String): List<LyricLine> {
         val lines = mutableListOf<LyricLine>()
         // Bắt cả khối thuộc tính rồi tự đọc begin/end. Viết `begin="..."[^>]*(?:end="...")?`
         // không chạy: `[^>]*` tham lam nuốt luôn phần `end=` nên nhóm thứ hai luôn rỗng.
         val pBlock = Regex("""<p\b([^>]*)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        val spanBlock = Regex("""<span\b([^>]*)>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
         val attr = Regex("""\b(begin|end)\s*=\s*"([^"]+)"""")
         for (match in pBlock.findAll(ttml)) {
             var beginRaw: String? = null
@@ -510,19 +611,67 @@ object LyricsSource {
                 if (a.groupValues[1] == "begin") beginRaw = a.groupValues[2] else endRaw = a.groupValues[2]
             }
             val timeMs = parseTimeToMs(beginRaw.orEmpty())
-            if (timeMs <= 0L) continue
             val endMs = parseTimeToMs(endRaw.orEmpty())
-            val text = match.groupValues[2]
-                .replace(Regex("<[^>]+>"), " ")
-                .replace("&amp;", "&").replace("&apos;", "'").replace("&#39;", "'")
-                .replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">")
+
+            val words = mutableListOf<LyricWord>()
+            for (span in spanBlock.findAll(match.groupValues[2])) {
+                var wordBegin: String? = null
+                var wordEnd: String? = null
+                for (a in attr.findAll(span.groupValues[1])) {
+                    if (a.groupValues[1] == "begin") wordBegin = a.groupValues[2]
+                    else wordEnd = a.groupValues[2]
+                }
+                val wordTime = parseTimeToMs(wordBegin.orEmpty())
+                // Giữ khoảng trắng cuối span (nếu có) để ghép lại đúng dòng; chỉ gộp
+                // khoảng trắng thừa bên trong, không trim hai đầu.
+                val wordText = span.groupValues[2].stripTagsAndDecode()
+                    .replace(Regex("\\s+"), " ")
+                if (wordTime > 0 && wordText.isNotBlank()) {
+                    val wordEndMs = parseTimeToMs(wordEnd.orEmpty())
+                    words += LyricWord(
+                        timeMs = wordTime,
+                        endTimeMs = if (wordEndMs > wordTime) wordEndMs else null,
+                        text = wordText
+                    )
+                }
+            }
+
+            val sortedWords = words.sortedBy { it.timeMs }
+            val start = if (timeMs > 0) timeMs else sortedWords.firstOrNull()?.timeMs ?: continue
+            val text = match.groupValues[2].stripTagsAndDecode()
                 .replace(Regex("\\s+"), " ")
                 .trim()
-            if (text.isNotEmpty()) {
-                lines += LyricLine(timeMs, text, if (endMs > timeMs) endMs else null)
+            if (text.isEmpty()) continue
+            val end = when {
+                endMs > start -> endMs
+                sortedWords.isNotEmpty() -> sortedWords.last().endTimeMs ?: sortedWords.last().timeMs
+                else -> 0L
             }
+            lines += LyricLine(
+                timeMs = start,
+                text = text,
+                endTimeMs = if (end > start) end else null,
+                words = sortedWords
+            )
         }
         return lines.sortedBy { it.timeMs }
+    }
+
+    /** Bỏ tag và giải mã entity cơ bản — dùng chung cho dòng và từng span. */
+    private fun String.stripTagsAndDecode(): String =
+        replace(Regex("<[^>]+>"), " ")
+            .replace("&amp;", "&").replace("&apos;", "'").replace("&#39;", "'")
+            .replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">")
+
+    /** TTML không có mốc thời gian → lấy text từng `<p>`, mỗi đoạn một dòng. */
+    private fun ttmlPlainText(ttml: String): String {
+        val pBlock = Regex("""<p\b[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        val paragraphs = pBlock.findAll(ttml)
+            .map { it.groupValues[1].stripTagsAndDecode().replace(Regex("\\s+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (paragraphs.isNotEmpty()) return paragraphs.joinToString("\n")
+        return ttml.stripTagsAndDecode().replace(Regex("\\s+"), " ").trim()
     }
 
     /** Parse thời gian: H:MM:SS.mmm / MM:SS.mmm / SS.mmm / ms trần. */

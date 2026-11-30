@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -38,7 +40,9 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -90,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,7 +119,6 @@ import com.onsu.scoring.AffinityModel
 import com.onsu.ui.DownloadUiState
 import com.onsu.ui.components.CharacterBubble
 import com.onsu.ui.components.DownloadAwareTrackRow
-import com.onsu.ui.components.LevelSegmented
 import com.onsu.ui.components.TrackRow
 import com.onsu.ui.components.rememberBottomOverscrollRefresh
 import com.onsu.ui.theme.AppThemeMode
@@ -123,6 +127,9 @@ import com.onsu.ui.theme.MixtapeTypography
 import com.onsu.ui.theme.inheritColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.Date
 
 val AvailableSeedGenres = listOf(
     "Pop", "Indie", "Ballad", "Hip-hop", "R&B",
@@ -504,6 +511,8 @@ fun MainAutoPlaylistScreen(
     isPlaying: Boolean,
     activeStyle: TasteLevel,
     onSelectStyle: (TasteLevel) -> Unit,
+    /** Hồ sơ đang đăng nhập — chỉ dùng cho avatar ở góc phải. */
+    user: UserProfile = UserProfile(),
     /** Vì sao từng bài có mặt — lấy từ `QueueManager.reasons`. */
     reasons: Map<String, AffinityModel.Reason> = emptyMap(),
     onPlayTrackIndex: (Int) -> Unit,
@@ -560,12 +569,36 @@ fun MainAutoPlaylistScreen(
         onRefresh = onRefresh
     )
 
+    // "Chọn nhanh" lấy 8 bài đầu — đúng thứ tự hàng đợi đã xếp theo gu, không
+    // xếp lại. Phần shelf lấy từ **lý do có thật** của QueueManager: nếu có bài
+    // "Vì bạn hay nghe X" thì gom X thành một shelf; không có thì lấy phần kế
+    // tiếp của hàng đợi. Nhờ vậy không phải bịa thêm dữ liệu hay gọi mạng.
+    val quickPicks = remember(queue) { queue.take(8) }
+    val quickPickIds = remember(quickPicks) { quickPicks.map { it.id }.toSet() }
+    val shelfArtist = remember(reasons) {
+        reasons.values.filterIsInstance<AffinityModel.Reason.FromArtist>()
+            .firstOrNull()?.artist
+    }
+    val shelfCandidates = remember(queue, quickPickIds) {
+        queue.filterNot { it.id in quickPickIds }
+    }
+    val artistShelf = remember(shelfCandidates, reasons, shelfArtist) {
+        if (shelfArtist == null) emptyList()
+        else shelfCandidates.filter {
+            (reasons[it.id] as? AffinityModel.Reason.FromArtist)?.artist == shelfArtist
+        }
+    }
+    val useArtistShelf = artistShelf.size >= 4
+    val shelfTracks = remember(useArtistShelf, artistShelf, shelfCandidates) {
+        if (useArtistShelf) artistShelf.take(12) else shelfCandidates.take(10)
+    }
+
     Column(modifier = Modifier.fillMaxSize().testTag("screen_main_auto_playlist")) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = MixtapeTokens.Space4, end = MixtapeTokens.Space2, top = 10.dp, bottom = 6.dp)
+                .padding(start = MixtapeTokens.Space4, end = MixtapeTokens.Space2, top = 10.dp, bottom = 2.dp)
         ) {
             Text(
                 text = strings.appName,
@@ -581,6 +614,52 @@ fun MainAutoPlaylistScreen(
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = strings.settingsAction, tint = MixtapeTokens.TextPrimary)
             }
+
+            // Avatar là lối tắt vào hồ sơ/Cài đặt. Chỉ hiện chữ cái đầu thay cho ảnh:
+            // ảnh Google có thể chưa tải hoặc người dùng đang ở chế độ khách.
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MixtapeTokens.BgRaised)
+                    .border(1.dp, MixtapeTokens.BgRaised, CircleShape)
+                    .clickable { onOpenSettings() }
+                    .testTag("discover_avatar")
+            ) {
+                Text(
+                    text = userInitial(user),
+                    style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MixtapeTokens.TextPrimary
+                )
+            }
+            Spacer(modifier = Modifier.width(MixtapeTokens.Space2))
+        }
+
+        // Lời chào + ngày. Đây là thứ khiến màn hình đọc như "nhà" chứ không phải
+        // một bảng xếp hạng: câu chữ đổi theo giờ, nhưng dữ liệu bên dưới vẫn là
+        // đúng hàng đợi cũ.
+        val greeting = remember(strings) { greetingFor(strings) }
+        val today = remember(strings) {
+            DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date())
+        }
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MixtapeTokens.Space4, vertical = 2.dp)
+        ) {
+            Text(
+                text = greeting,
+                style = MixtapeTypography.bodyMedium,
+                color = MixtapeTokens.TextSecondary,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = today,
+                style = MixtapeTypography.labelSmall,
+                color = MixtapeTokens.TextSecondary
+            )
         }
 
         // Ô search ngang, cố định ngay dưới tiêu đề. Trước đây chỉ có một icon kính lúp
@@ -591,13 +670,13 @@ fun MainAutoPlaylistScreen(
             onQueryChange = { inlineQuery = it },
             onFetchSuggestions = onFetchSuggestions,
             onSubmit = { onOpenSearch(it) },
-            modifier = Modifier.padding(horizontal = MixtapeTokens.Space4)
+            modifier = Modifier.padding(horizontal = MixtapeTokens.Space4, vertical = 6.dp)
         )
 
-        LevelSegmented(
+        TasteChips(
             currentLevel = activeStyle,
             onSelectLevel = onSelectStyle,
-            modifier = Modifier.padding(horizontal = MixtapeTokens.Space4, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = MixtapeTokens.Space4)
         )
 
         if (isOffline) {
@@ -665,6 +744,38 @@ fun MainAutoPlaylistScreen(
                     contentPadding = PaddingValues(bottom = 80.dp),
                     modifier = Modifier.fillMaxSize().nestedScroll(bottomRefresh)
                 ) {
+                    item(key = "discover_quick_picks") {
+                        QuickPicksSection(
+                            tracks = quickPicks,
+                            currentTrackId = currentTrackId,
+                            isPlaying = isPlaying,
+                            onPlayIndex = onPlayTrackIndex
+                        )
+                    }
+
+                    if (shelfTracks.isNotEmpty()) {
+                        item(key = "discover_artist_shelf") {
+                            DiscoverShelf(
+                                title = if (useArtistShelf && shelfArtist != null) {
+                                    strings.reasonFromArtist.format(shelfArtist)
+                                } else {
+                                    strings.discoverForYou
+                                },
+                                tracks = shelfTracks,
+                                currentTrackId = currentTrackId,
+                                isPlaying = isPlaying,
+                                onPlayTrack = { track ->
+                                    val index = queue.indexOfFirst { it.id == track.id }
+                                    if (index >= 0) onPlayTrackIndex(index)
+                                }
+                            )
+                        }
+                    }
+
+                    item(key = "discover_all_header") {
+                        DiscoverSectionHeader(title = strings.discoverAllSuggestions)
+                    }
+
                     items(queue.size, key = { index -> queue[index].id }) { index ->
                         val track = queue[index]
                         DownloadAwareTrackRow(
@@ -716,6 +827,321 @@ fun MainAutoPlaylistScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Chữ cái đầu cho avatar — không tải ảnh mạng, không cần quyền. */
+private fun userInitial(user: UserProfile): String =
+    (user.displayName.trim().firstOrNull() ?: user.email.trim().firstOrNull())
+        ?.uppercaseChar()?.toString() ?: "?"
+
+private fun greetingFor(strings: AppStrings): String {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when {
+        hour < 12 -> strings.discoverGreetingMorning
+        hour < 18 -> strings.discoverGreetingAfternoon
+        else -> strings.discoverGreetingEvening
+    }
+}
+
+/**
+ * Ba mức gu dạng chip cuộn ngang, thay cho segmented control kín cả chiều rộng.
+ *
+ * Chip cho phép thêm lựa chọn sau này (thể loại, tâm trạng) mà không phải chia
+ * đều ba phần; đồng thời nhường chỗ cho phần "Chọn nhanh" ngay dưới.
+ */
+@Composable
+private fun TasteChips(
+    currentLevel: TasteLevel,
+    onSelectLevel: (TasteLevel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalStrings.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("level_chip_row")
+    ) {
+        TasteLevel.values().forEach { level ->
+            val selected = level == currentLevel
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (selected) MixtapeTokens.BgRaised else Color.Transparent)
+                    .border(
+                        1.dp,
+                        if (selected) Color.Transparent else MixtapeTokens.BgRaised,
+                        RoundedCornerShape(18.dp)
+                    )
+                    .clickable { onSelectLevel(level) }
+                    .padding(horizontal = 13.dp, vertical = 8.dp)
+                    .testTag("level_chip_${level.name}")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) MixtapeTokens.AccentPrimary else MixtapeTokens.TextDisabled)
+                )
+                Spacer(modifier = Modifier.width(7.dp))
+                Text(
+                    text = strings.tasteLabel(level),
+                    style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (selected) MixtapeTokens.TextPrimary else MixtapeTokens.TextSecondary
+                )
+            }
+        }
+    }
+}
+
+/** Tiêu đề một nhóm trên Discover; giữ cùng nhịp với các shelf của app lớn. */
+@Composable
+private fun DiscoverSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+        color = MixtapeTokens.TextPrimary,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = MixtapeTokens.Space4, vertical = 10.dp)
+    )
+}
+
+/**
+ * Lưới 2×4 "Chọn nhanh": tám bài đầu của hàng đợi, bấm là phát ngay.
+ *
+ * Dùng Row/Column thay vì LazyVerticalGrid vì lưới này nằm trong một LazyColumn;
+ * lồng hai vùng cuộn cùng chiều sẽ làm cử chỉ kéo bị giành giật.
+ */
+@Composable
+private fun QuickPicksSection(
+    tracks: List<Track>,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    onPlayIndex: (Int) -> Unit
+) {
+    val strings = LocalStrings.current
+    if (tracks.isEmpty()) return
+
+    Column(modifier = Modifier.fillMaxWidth().testTag("discover_quick_picks")) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MixtapeTokens.Space4, vertical = 6.dp)
+        ) {
+            Text(
+                text = strings.discoverQuickPicks,
+                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MixtapeTokens.TextPrimary
+            )
+        }
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = MixtapeTokens.Space4)
+        ) {
+            tracks.chunked(4).forEachIndexed { rowIndex, row ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    row.forEachIndexed { columnIndex, track ->
+                        QuickPickTile(
+                            track = track,
+                            index = rowIndex * 4 + columnIndex,
+                            isCurrent = track.id == currentTrackId,
+                            isPlaying = isPlaying,
+                            onPlay = onPlayIndex,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(4 - row.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickPickTile(
+    track: Track,
+    index: Int,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onPlay: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clickable { onPlay(index) }
+            .testTag("quick_pick_${track.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MixtapeTokens.BgSurface)
+        ) {
+            TrackArtwork(track = track, modifier = Modifier.fillMaxSize())
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+            ) {
+                Icon(
+                    imageVector = if (isCurrent && isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isCurrent && isPlaying) LocalStrings.current.pause else LocalStrings.current.play,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = track.title,
+            style = MixtapeTypography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp
+            ),
+            color = if (isCurrent) MixtapeTokens.AccentPrimary else MixtapeTokens.TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = track.artist.ifBlank { track.album },
+            style = MixtapeTypography.labelSmall,
+            color = MixtapeTokens.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** Shelf ngang các bài cùng một lý do; artwork là điểm nhấn, không phải danh sách. */
+@Composable
+private fun DiscoverShelf(
+    title: String,
+    tracks: List<Track>,
+    currentTrackId: String?,
+    isPlaying: Boolean,
+    onPlayTrack: (Track) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().testTag("discover_shelf")) {
+        DiscoverSectionHeader(title = title)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = MixtapeTokens.Space4),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(tracks, key = { it.id }) { track ->
+                ShelfTrackCard(
+                    track = track,
+                    isCurrent = track.id == currentTrackId,
+                    isPlaying = isPlaying,
+                    onClick = { onPlayTrack(track) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShelfTrackCard(
+    track: Track,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(138.dp)
+            .clickable(onClick = onClick)
+            .testTag("shelf_card_${track.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MixtapeTokens.BgSurface)
+        ) {
+            TrackArtwork(track = track, modifier = Modifier.fillMaxSize())
+            if (isCurrent) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(7.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f))
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) LocalStrings.current.pause else LocalStrings.current.play,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = track.title,
+            style = MixtapeTypography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                lineHeight = 17.sp
+            ),
+            color = if (isCurrent) MixtapeTokens.AccentPrimary else MixtapeTokens.TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = track.artist.ifBlank { track.album },
+            style = MixtapeTypography.labelSmall,
+            color = MixtapeTokens.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TrackArtwork(track: Track, modifier: Modifier = Modifier) {
+    if (!track.artworkUrl.isNullOrBlank()) {
+        AsyncImage(
+            model = track.artworkUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier.background(MixtapeTokens.BgSurface)
+        ) {
+            Icon(
+                imageVector = Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = MixtapeTokens.AccentPrimary,
+                modifier = Modifier.size(24.dp)
+            )
         }
     }
 }

@@ -98,6 +98,61 @@ class LyricsParsingTest {
         assertNull(lines[1].endTimeMs)
     }
 
+    // ---- TTML: mốc từng từ cho karaoke ----
+
+    @Test
+    fun `ttml word spans keep per-word timing`() {
+        val ttml = """
+            <tt><body><div>
+              <p begin="10.000" end="12.000">
+                <span begin="10.000" end="10.400">Hello </span>
+                <span begin="10.400" end="10.900">world</span>
+              </p>
+            </div></body></tt>
+        """.trimIndent()
+
+        val line = LyricsSource.parseLyricsText(ttml, "boidu")!!.lines.single()
+
+        assertEquals("Hello world", line.text)
+        assertEquals(2, line.words.size)
+        assertEquals(10_000L, line.words[0].timeMs)
+        assertEquals(10_400L, line.words[0].endTimeMs)
+        assertEquals("Hello", line.words[0].text.trim())
+        assertEquals(10_400L, line.words[1].timeMs)
+        assertEquals("world", line.words[1].text.trim())
+        // Mốc dòng vẫn lấy từ <p>, không bị mốc từ đầu tiên ghi đè.
+        assertEquals(10_000L, line.timeMs)
+        assertEquals(12_000L, line.endTimeMs)
+    }
+
+    @Test
+    fun `ttml without word spans leaves words empty`() {
+        val ttml = """<tt><body><p begin="1.000" end="2.000">Just a line</p></body></tt>"""
+
+        val line = LyricsSource.parseLyricsText(ttml, "unison")!!.lines.single()
+
+        assertEquals("Just a line", line.text)
+        assertTrue(line.words.isEmpty())
+    }
+
+    @Test
+    fun `unsynced ttml becomes plain text without tags`() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" itunes:timing="None">
+              <body><div>
+                <p>Dòng một</p>
+                <p>Dòng hai &amp; ba</p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+
+        val lyrics = LyricsSource.parseLyricsText(ttml, "boidu")!!
+
+        assertEquals(false, lyrics.synced)
+        assertEquals("Dòng một\nDòng hai & ba", lyrics.plainText)
+        assertTrue(lyrics.plainText.none { it == '<' })
+    }
+
     // ---- parse thời gian ----
 
     @Test

@@ -1596,6 +1596,7 @@ fun MainAppHost(
                     currentTrackId = queueManager.currentTrack?.id,
                     isPlaying = isPlaying,
                     activeStyle = activeStyle,
+                    user = displayUser,
                     reasons = recommendationReasons,
                     isRefreshing = isRefreshingRecommendations,
                     canLoadMore = canLoadMoreRecommendations,
@@ -1818,13 +1819,13 @@ fun MainAppHost(
                 )
 
                 AppScreen.YOUTUBE_LOGIN -> YouTubeLoginScreen(
-                    // Chỉ điền sẵn email khi nó đến từ **tài khoản YouTube thật** đã đọc
-                    // được, không lấy từ hồ sơ app. Email trong hồ sơ có thể do người
-                    // dùng tự gõ hoặc là email suy đoán; gửi `&Email=` sai làm Google
-                    // nhảy thẳng vào ô mật khẩu của đúng email đó và **bỏ qua** danh
-                    // sách tài khoản mà WebView đang giữ — đúng cái làm người dùng thấy
-                    // "lúc nào cũng phải tự nhập email".
-                    prefillEmail = youtubeIdentity?.email?.takeIf { it.isNotBlank() },
+                    // Email thật đã biết: ưu tiên tài khoản YouTube đọc được từ lần
+                    // trước, sau đó là tài khoản Google vừa đăng nhập app (đã được
+                    // Credential Manager xác thực, không phải email tự gõ). Truyền
+                    // vào để bước chọn tài khoản của hệ thống có sẵn lựa chọn đúng.
+                    prefillEmail = youtubeIdentity?.email?.takeIf { it.isNotBlank() }
+                        ?: currentUser?.takeIf { it.isLoggedIn && !it.isGuest }
+                            ?.email?.takeIf { it.isNotBlank() },
                     onCookieCaptured = { cookie -> connectYouTube(cookie) },
                     onCancel = {
                         // Huỷ từ màn đăng nhập thì quay lại đúng chỗ đã mở nó.

@@ -84,6 +84,14 @@ interface AppStrings {
     val pagingMore: String
     val pagingEnd: String
 
+    // Discover: lời chào, lưới chọn nhanh và các shelf.
+    val discoverGreetingMorning: String
+    val discoverGreetingAfternoon: String
+    val discoverGreetingEvening: String
+    val discoverQuickPicks: String
+    val discoverForYou: String
+    val discoverAllSuggestions: String
+
     // Onboarding
     val stepLabel: String
     val stepCounter: String
@@ -176,6 +184,14 @@ interface AppStrings {
     val lyricsTitle: String
     val lyricsLoading: String
     val lyricsEmpty: String
+    /** Gợi ý mở toàn bộ lời bằng cử chỉ gạt ngang. */
+    val lyricsPreviewHint: String
+    /** Gợi ý trong màn lời đầy đủ: chạm để tua, gạt để quay lại. */
+    val lyricsFullHint: String
+    /** Nút bật/tắt triệt giọng hát cho karaoke. */
+    val vocalOff: String
+    val vocalOn: String
+    val vocalHint: String
     val youtubeSignOutAction: String
     /** Nhãn nút bật lại phiên YouTube sau khi đã ngắt kết nối. */
     val youtubeConnectAction: String
@@ -349,6 +365,12 @@ object EnglishStrings : AppStrings {
     override val reloading = "Reloading…"
     override val pagingMore = "Scroll for 10 more tracks"
     override val pagingEnd = "No more suggestions this session · pull up or down to refresh"
+    override val discoverGreetingMorning = "Good morning"
+    override val discoverGreetingAfternoon = "Good afternoon"
+    override val discoverGreetingEvening = "Good evening"
+    override val discoverQuickPicks = "Quick picks"
+    override val discoverForYou = "For you"
+    override val discoverAllSuggestions = "All suggestions"
 
     override val stepLabel = "Step %s"
     override val stepCounter = "1/2"
@@ -438,6 +460,11 @@ object EnglishStrings : AppStrings {
     override val lyricsTitle = "Lyrics"
     override val lyricsLoading = "Loading lyrics…"
     override val lyricsEmpty = "No lyrics found for this track."
+    override val lyricsPreviewHint = "Swipe right for full lyrics"
+    override val lyricsFullHint = "Tap a line to seek · swipe right to go back"
+    override val vocalOff = "Remove vocals"
+    override val vocalOn = "Vocals on"
+    override val vocalHint = "Reduces the centre channel for karaoke; best on stereo tracks."
     override val youtubeSignOutAction = "Disconnect YouTube"
     override val youtubeConnectAction = "Connect YouTube"
     override val youtubeSignInSuccess = "Signed in to YouTube"
@@ -611,6 +638,12 @@ object VietnameseStrings : AppStrings {
     override val reloading = "Đang tải lại…"
     override val pagingMore = "Cuộn tiếp để tải thêm 10 bài"
     override val pagingEnd = "Đã hết gợi ý cho phiên này · kéo lên hoặc xuống để làm mới"
+    override val discoverGreetingMorning = "Chào buổi sáng"
+    override val discoverGreetingAfternoon = "Chào buổi chiều"
+    override val discoverGreetingEvening = "Chào buổi tối"
+    override val discoverQuickPicks = "Chọn nhanh"
+    override val discoverForYou = "Dành cho bạn"
+    override val discoverAllSuggestions = "Tất cả gợi ý"
 
     override val stepLabel = "Bước %s"
     override val stepCounter = "1/2"
@@ -700,6 +733,11 @@ object VietnameseStrings : AppStrings {
     override val lyricsTitle = "Lời bài hát"
     override val lyricsLoading = "Đang tải lời bài hát…"
     override val lyricsEmpty = "Không tìm thấy lời bài hát."
+    override val lyricsPreviewHint = "Gạt sang phải để xem toàn bộ lời"
+    override val lyricsFullHint = "Chạm vào câu để tua · gạt sang phải để quay lại"
+    override val vocalOff = "Tắt vocal"
+    override val vocalOn = "Bật vocal"
+    override val vocalHint = "Giảm giọng hát ở giữa để karaoke; hợp nhất với bài stereo."
     override val youtubeSignOutAction = "Ngắt kết nối YouTube"
     override val youtubeConnectAction = "Kết nối YouTube"
     override val youtubeSignInSuccess = "Đã đăng nhập YouTube"

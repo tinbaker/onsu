@@ -28,6 +28,7 @@ import com.onsu.data.models.TrackSource
 import com.onsu.data.models.UserProfile
 import com.onsu.data.remote.RemoteMusicCatalog
 import com.onsu.data.remote.LyricLine
+import com.onsu.data.remote.LyricWord
 import com.onsu.data.remote.Lyrics
 import com.onsu.data.remote.LyricsSource
 import com.onsu.data.local.entities.LyricsEntity
@@ -780,7 +781,8 @@ class MusicRepository(
     suspend fun lyricsFor(track: Track): Lyrics? {
         if (track.source != TrackSource.YOUTUBE || track.sourceId.isBlank()) return null
 
-        db.lyricsDao().get(track.sourceId)?.let { cached ->
+        val cacheKey = "${track.sourceId}$LYRICS_CACHE_SUFFIX"
+        db.lyricsDao().get(cacheKey)?.let { cached ->
             // Kết quả rỗng ("none") hết hạn nhanh hơn (24h thay vì 30 ngày): nguồn có
             // thể được đăng bổ sung, và không nên kẹt ở "không có lời" quá lâu. Đúng
             // hướng này limusic cũng cache miss ngắn hạn (`lyrics_cache`).
@@ -812,7 +814,7 @@ class MusicRepository(
             try {
                 db.lyricsDao().insert(
                     LyricsEntity(
-                        videoId = track.sourceId,
+                        videoId = cacheKey,
                         synced = false,
                         source = "none",
                         linesJson = "[]",
@@ -826,7 +828,7 @@ class MusicRepository(
         }
 
         val entity = LyricsEntity(
-            videoId = track.sourceId,
+            videoId = cacheKey,
             synced = fetched.synced,
             source = fetched.source,
             linesJson = encodeLyrics(fetched),
@@ -849,6 +851,19 @@ class MusicRepository(
             // Mốc kết thúc dòng (nguồn cấp) quyết định vệt chạy chữ khớp nhạc; rơi mất
             // nó qua cache thì lần mở sau vệt lại bò tới đầu dòng kế.
             line.endTimeMs?.let { obj.put("e", it) }
+            // Mốc từng từ cũng phải sống qua cache; nếu không, lần mở sau bài hát
+            // quay lại kiểu tô đều cả câu dù nguồn đã có timing từng chữ.
+            if (line.words.isNotEmpty()) {
+                val words = JSONArray()
+                for (word in line.words) {
+                    val wordObj = JSONObject()
+                        .put("t", word.timeMs)
+                        .put("s", word.text)
+                    word.endTimeMs?.let { wordObj.put("e", it) }
+                    words.put(wordObj)
+                }
+                obj.put("w", words)
+            }
             array.put(obj)
         }
         return array.toString()
@@ -863,10 +878,25 @@ class MusicRepository(
             val end = item.optLong("e", -1L)
             val text = item.optString("s")
             if (text.isNotBlank()) {
+                val words = mutableListOf<LyricWord>()
+                item.optJSONArray("w")?.let { wordArray ->
+                    for (j in 0 until wordArray.length()) {
+                        val word = wordArray.optJSONObject(j) ?: continue
+                        val wordTime = word.optLong("t", -1L)
+                        if (wordTime < 0) continue
+                        val wordEnd = word.optLong("e", -1L)
+                        words += LyricWord(
+                            timeMs = wordTime,
+                            endTimeMs = if (wordEnd > wordTime) wordEnd else null,
+                            text = word.optString("s")
+                        )
+                    }
+                }
                 lines += LyricLine(
                     timeMs = if (time >= 0) time else null,
                     text = text,
-                    endTimeMs = if (end > time) end else null
+                    endTimeMs = if (end > time) end else null,
+                    words = words
                 )
             }
         }
@@ -962,6 +992,16 @@ class MusicRepository(
 
         /** Kết quả rỗng (không tìm thấy lời) được thử lại sau 24 giờ. */
         private const val LYRICS_MISS_TTL_MS = 24L * 60L * 60L * 1000L
+
+        /**
+         * Phiên bản khoá cache lời.
+         *
+         * 1.0.6 thêm mốc **từng từ** vào [Lyrics] và giữ khoảng trắng giữa các âm
+         * tiết. Cache cũ chỉ có mốc dòng (hoặc từ đã bị trim mất dấu cách), nếu đọc
+         * lại sẽ tiếp tục hiển thị vệt chạy đều / chữ bị tách sai. Đổi hậu tố khoá
+         * là cách rẻ nhất để bỏ qua cache cũ mà không phải migration Room.
+         */
+        private const val LYRICS_CACHE_SUFFIX = "#w3"
 
         /**
          * Log lần nghe được giữ bao nhiêu ngày.

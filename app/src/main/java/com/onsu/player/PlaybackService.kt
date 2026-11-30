@@ -81,6 +81,9 @@ class PlaybackService : MediaSessionService() {
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
+            // Karaoke "tắt vocal": processor luôn nằm trong sink nhưng chỉ trừ kênh
+            // khi cờ bật. Định dạng ra không đổi nên toggle giữa bài an toàn.
+            .setRenderersFactory(KaraokeRenderersFactory(this))
             .setAudioAttributes(audioAttributes, true) // handleAudioBecomingNoisy = true
             .setHandleAudioBecomingNoisy(true)
             .build()
