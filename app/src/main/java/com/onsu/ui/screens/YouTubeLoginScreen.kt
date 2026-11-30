@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -26,7 +25,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,10 +53,22 @@ import com.onsu.ui.theme.MixtapeTypography
  * `music.youtube.com`, đọc cookie của miền đó qua [CookieManager] → trả chuỗi cookie
  * ra ngoài. Việc mã hoá và lưu thuộc về `YouTubeCredentialStore`, không phải màn hình.
  *
- * **Tự phát hiện đăng nhập xong.** Bản trước chỉ lấy cookie khi người dùng bấm "Xong",
- * nên sau khi Google chuyển hướng về YouTube Music, màn hình vẫn nằm nguyên ở trang
- * web và người dùng tưởng app bị treo. Giờ mỗi lần một trang tải xong, màn hình tự
- * kiểm tra xem đã có cookie `SAPISID`/`SID` chưa; có thì đóng và đi tiếp ngay.
+ * **Vì sao Google không hiện sẵn tài khoản — và cách sửa.** Hai lỗi cộng lại:
+ *
+ * 1. WebView của app **không dùng chung** kho cookie với trình duyệt/Play Services của
+ *    máy. Tài khoản Google đã đăng nhập trên điện thoại nằm ở tài khoản hệ thống, còn
+ *    `accounts.google.com` chỉ thấy những gì kho cookie của *chính WebView này* đang
+ *    giữ. Bản đầu app xoá kho đó mỗi lần rời màn hình, nên lần nào Google cũng coi là
+ *    trình duyệt mới và bắt gõ lại từ email. Giờ kho được **giữ lại** (xem chú thích
+ *    ở `BackHandler`) → sau lần đăng nhập đầu, Google nhớ phiên WebView và lần sau
+ *    chỉ còn "Chọn tài khoản", một chạm.
+ * 2. Không được tự bịa `&Email=` khi chưa biết email. Tham số đó làm Google nhảy thẳng
+ *    vào bước mật khẩu của đúng email đó, **bỏ qua** danh sách tài khoản mà WebView đã
+ *    có — tức là xoá mất chính cái "chọn một chạm" mà ta muốn. Chỉ dùng `&Email=` khi
+ *    người dùng đã đăng nhập app lần trước (email thật, không phải email suy đoán).
+ *
+ * **Tự phát hiện đăng nhập xong.** Mỗi lần một trang tải xong, màn hình tự kiểm tra
+ * xem đã có cookie `SAPISID`/`SID` chưa; có thì đóng và đi tiếp ngay.
  *
  * Màn hình này **không** lưu gì: nó chỉ đưa cookie ra qua [onCookieCaptured].
  */
@@ -66,9 +76,11 @@ import com.onsu.ui.theme.MixtapeTypography
 @Composable
 fun YouTubeLoginScreen(
     /**
-     * Email Google đã biết (từ lần đăng nhập app trước). Có thì trang đăng nhập của
-     * Google được mở với email điền sẵn — người dùng chỉ cần gõ mật khẩu, đỡ một bước
-     * và đỡ cảm giác "app lạ đòi đăng nhập từ đầu".
+     * Email Google **đã biết chắc** — chỉ truyền khi app đã đăng nhập YouTube lần trước
+     * và đọc được email thật từ tài khoản. Có thì trang đăng nhập mở thẳng ô mật khẩu
+     * của email đó (bớt một bước). Không có thì để Google tự đưa danh sách tài khoản mà
+     * WebView đang giữ — **không** suy đoán email từ hồ sơ app, vì Email= sai sẽ làm
+     * Google bỏ qua danh sách chọn tài khoản.
      */
     prefillEmail: String? = null,
     onCookieCaptured: (String) -> Unit,
@@ -94,28 +106,34 @@ fun YouTubeLoginScreen(
      */
     var currentHost by remember { mutableStateOf<String?>(null) }
 
-    // Chỉ xoá dữ liệu duyệt web của WebView khi người dùng **rời đi mà chưa đăng
-    // nhập xong**. Bản trước xoá vô điều kiện, và đó là một nửa lý do lần nào mở màn
-    // này Google cũng đòi gõ lại mật khẩu: phiên của lần đăng nhập trước đã bị app
-    // tự xoá, Google không còn "Chọn tài khoản" để đưa ra. Giữ phiên sau khi capture
-    // thì lần kế tiếp chỉ là một chạm chọn tài khoản — và người dùng không phải gõ
-    // mật khẩu vào một trang nhúng lần nào nữa. Cookie phiên của app thì độc lập:
-    // đã được đọc ra thành chuỗi và lưu mã hoá trong Keystore trước khi rời màn hình.
-    DisposableEffect(Unit) {
-        onDispose {
-            if (!captured) {
-                CookieManager.getInstance().removeAllCookies(null)
-                CookieManager.getInstance().flush()
-                WebStorage.getInstance().deleteAllData()
-            }
-        }
-    }
-
+    // **Không xoá kho cookie của WebView khi rời màn hình.** Đây từng là nguyên nhân
+    // chính của "lần nào cũng phải gõ lại email/mật khẩu": kho cookie của WebView là
+    // thứ duy nhất giữ phiên Google *bên trong app*, và xoá nó biến mỗi lần mở màn
+    // hình thành một trình duyệt hoàn toàn mới — Google không còn gì để đưa vào danh
+    // sách "Chọn tài khoản" nên bắt đầu lại từ ô email.
+    //
+    // limusic giữ kho này có chủ đích (session.rs: "Persistent (non-incognito) on
+    // purpose: the webview keeps its own Google session, so a later re-login is one
+    // click with no password"), và đó là hành vi người dùng mong đợi. Cookie phiên mà
+    // *app* dùng thì độc lập: đã đọc ra thành chuỗi và mã hoá Keystore trước khi rời
+    // màn hình, nên giữ kho cookie của WebView không làm lộ gì thêm — nó chỉ là phiên
+    // Google của chính người dùng, trên chính máy họ.
+    //
+    // (Kho này đã được loại khỏi backup ở `backup_rules.xml`/`data_extraction_rules.xml`
+    // nên không bị sao lưu lên đám mây dưới dạng không mã hoá.)
     BackHandler { onCancel() }
 
-    /** Đọc cookie của YouTube Music và đưa ra ngoài đúng một lần. */
+    /**
+     * Đọc cookie của YouTube Music và đưa ra ngoài đúng một lần.
+     *
+     * Chỉ gọi khi **đã ở một trang của YouTube**, tức là vừa đi qua xong bước đăng
+     * nhập. Không gọi trước khi nạp trang: kho cookie của WebView có thể còn phiên cũ
+     * đã hết hạn, và chốt ngay từ đầu sẽ đưa ra ngoài một cookie chết — app báo "đã
+     * kết nối" trong khi mọi request đều 401.
+     */
     fun captureIfSignedIn() {
         if (captured) return
+        CookieManager.getInstance().flush()
         val cookie = CookieManager.getInstance().getCookie(COOKIE_URL).orEmpty()
         if (!hasAccountCookie(cookie)) return
         captured = true
@@ -212,6 +230,10 @@ fun YouTubeLoginScreen(
                                 if (isYouTubeHost(url)) captureIfSignedIn()
                             }
                         }
+                        // Nạp trang đăng nhập. Vì kho cookie của WebView được giữ lại
+                        // (xem chú thích ở `BackHandler`), Google sẽ thấy phiên của lần
+                        // đăng nhập trước và mở thẳng danh sách "Chọn tài khoản" — đúng
+                        // cái người dùng mong đợi, thay vì bắt gõ lại email.
                         loadUrl(loginUrl(prefillEmail))
                     }
                 }
@@ -287,3 +309,16 @@ private fun loginUrl(prefillEmail: String?): String {
  * tới — cookie của `www.youtube.com` không gửi kèm request tới host này.
  */
 internal const val COOKIE_URL = "https://music.youtube.com"
+
+/**
+ * Xoá phiên Google của chính WebView.
+ *
+ * Chỉ dùng khi người dùng **chủ động ngắt kết nối YouTube**. Kho cookie của WebView
+ * được giữ lại có chủ đích để lần đăng nhập sau chỉ là một chạm chọn tài khoản; nhưng
+ * nếu ngắt kết nối mà vẫn giữ nó thì lần mở lại màn đăng nhập sẽ **tự đăng nhập lại**
+ * đúng tài khoản vừa ngắt — trái hẳn ý người dùng.
+ */
+fun clearWebViewAccountSession() {
+    CookieManager.getInstance().removeAllCookies(null)
+    CookieManager.getInstance().flush()
+}

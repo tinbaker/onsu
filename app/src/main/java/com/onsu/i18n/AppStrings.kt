@@ -431,8 +431,9 @@ object EnglishStrings : AppStrings {
         "This is Google's official sign-in page, shown inside the app — the address above " +
             "proves it. Onsu never sees your password: Google verifies you directly and the " +
             "app receives only a session cookie, stored encrypted on this device, used solely " +
-            "to rank suggestions by your own YouTube Music taste. First sign-in asks for your " +
-            "password once; after that Google shows your account and it's a one-tap choice."
+            "to rank suggestions by your own YouTube Music taste. The sign-in page keeps its own " +
+            "Google session on this device, so after the first sign-in Google lists your account " +
+            "here — one tap, no password again. Use Disconnect YouTube to forget it."
     override val youtubeLoginFinishing = "Signed in. Reading your account…"
     override val lyricsTitle = "Lyrics"
     override val lyricsLoading = "Loading lyrics…"
@@ -692,8 +693,9 @@ object VietnameseStrings : AppStrings {
         "Đây là trang đăng nhập chính thức của Google, mở ngay trong app — địa chỉ phía " +
             "trên là bằng chứng. Onsu không bao giờ thấy mật khẩu của bạn: Google xác thực " +
             "trực tiếp, app chỉ nhận lại một cookie phiên (được mã hoá trên máy) để gợi ý " +
-            "nhạc theo đúng gu YouTube Music của bạn. Lần đầu Google hỏi mật khẩu; các lần " +
-            "sau sẽ chỉ là chọn lại tài khoản — một chạm."
+            "nhạc theo đúng gu YouTube Music của bạn. Trang đăng nhập giữ phiên Google riêng " +
+            "trên máy này, nên sau lần đầu Google sẽ liệt kê sẵn tài khoản — một chạm, không " +
+            "phải gõ mật khẩu lần nữa. Muốn quên thì bấm Ngắt kết nối YouTube."
     override val youtubeLoginFinishing = "Đã đăng nhập. Đang đọc tài khoản…"
     override val lyricsTitle = "Lời bài hát"
     override val lyricsLoading = "Đang tải lời bài hát…"

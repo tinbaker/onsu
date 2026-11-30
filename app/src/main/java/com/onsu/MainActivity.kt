@@ -114,6 +114,7 @@ import com.onsu.ui.screens.PlaylistDetailScreen
 import com.onsu.ui.screens.ProfileScreen
 import com.onsu.ui.screens.SearchScreen
 import com.onsu.ui.screens.YouTubeLoginScreen
+import com.onsu.ui.screens.clearWebViewAccountSession
 import com.onsu.ui.screens.SettingsScreen
 import com.onsu.ui.theme.AppThemeMode
 import com.onsu.ui.theme.MixtapeTheme
@@ -1105,6 +1106,10 @@ fun MainAppHost(
         // sau lại báo "đã kết nối YouTube" với tài khoản vừa đăng xuất).
         YouTubeMusicSource.setAuthCookie(null)
         credentialStore.clear()
+        // Xoá luôn phiên Google của WebView: kho cookie đó được giữ lại có chủ đích để
+        // lần đăng nhập sau chỉ là một chạm, nhưng nếu ngắt kết nối mà vẫn giữ thì mở
+        // lại màn đăng nhập sẽ tự đăng nhập lại đúng tài khoản vừa ngắt.
+        clearWebViewAccountSession()
         isYouTubeConnected = false
         youtubeIdentity = null
         reloadRecommendations()
@@ -1813,10 +1818,13 @@ fun MainAppHost(
                 )
 
                 AppScreen.YOUTUBE_LOGIN -> YouTubeLoginScreen(
-                    // Email đã biết từ hồ sơ Google trong app — điền sẵn vào trang đăng
-                    // nhập để người dùng chỉ gõ mật khẩu (hoặc chọn Prompt trên điện thoại).
-                    prefillEmail = youtubeIdentity?.email?.takeIf { it.isNotBlank() }
-                        ?: displayUser.email.takeIf { it.isNotBlank() },
+                    // Chỉ điền sẵn email khi nó đến từ **tài khoản YouTube thật** đã đọc
+                    // được, không lấy từ hồ sơ app. Email trong hồ sơ có thể do người
+                    // dùng tự gõ hoặc là email suy đoán; gửi `&Email=` sai làm Google
+                    // nhảy thẳng vào ô mật khẩu của đúng email đó và **bỏ qua** danh
+                    // sách tài khoản mà WebView đang giữ — đúng cái làm người dùng thấy
+                    // "lúc nào cũng phải tự nhập email".
+                    prefillEmail = youtubeIdentity?.email?.takeIf { it.isNotBlank() },
                     onCookieCaptured = { cookie -> connectYouTube(cookie) },
                     onCancel = {
                         // Huỷ từ màn đăng nhập thì quay lại đúng chỗ đã mở nó.
