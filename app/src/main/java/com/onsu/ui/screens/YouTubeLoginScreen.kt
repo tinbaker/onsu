@@ -213,12 +213,23 @@ fun YouTubeLoginScreen(
                     tint = MixtapeTokens.TextPrimary
                 )
             }
-            Text(
-                text = strings.youtubeLoginTitle,
-                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MixtapeTokens.TextPrimary,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = strings.youtubeLoginTitle,
+                    style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MixtapeTokens.TextPrimary
+                )
+                // Hiện đúng email đang dùng: người dùng thấy app nhận ra tài khoản của
+                // mình trước khi Google hỏi mật khẩu, thay vì một ô trống đáng ngờ.
+                loginEmail?.let { email ->
+                    Text(
+                        text = email,
+                        style = MixtapeTypography.labelSmall,
+                        color = MixtapeTokens.TextSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
             // Đổi tài khoản: mở lại bộ chọn của hệ thống. Cần thiết vì người dùng
             // có thể đã chọn nhầm, hoặc muốn dùng một tài khoản YouTube khác với
             // tài khoản Google đang đăng nhập app.
