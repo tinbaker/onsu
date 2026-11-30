@@ -29,14 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.QueueMusic
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SportsEsports
+import com.onsu.ui.icons.Icons
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -704,7 +697,12 @@ fun MainAppHost(
             // chờ: kết quả của tổ hợp cũ sẽ nằm lẫn trong danh sách của tổ hợp mới.
             if (searchQuery.trim() != query || searchFilter != filter) return@launch
             val existing = youtubeResults.mapTo(HashSet()) { it.id }
-            val fresh = page?.tracks.orEmpty().filter { it.id !in existing }
+            // Lọc trùng cả **trong** trang mới: YouTube có thể trả cùng một video hai
+            // lần trong một trang, không chỉ giữa các trang. Chỉ so với `existing`
+            // thì hai bản trùng trong `page` cùng lọt vào list → trùng key LazyColumn.
+            val fresh = page?.tracks.orEmpty()
+                .filter { it.id !in existing }
+                .distinctBy { it.id }
             if (fresh.isNotEmpty()) {
                 // Lọc trùng theo id: các trang của YouTube có thể lặp lại một bài,
                 // và LazyColumn dùng id làm key nên trùng key sẽ crash.

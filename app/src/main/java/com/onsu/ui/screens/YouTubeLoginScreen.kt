@@ -21,8 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.onsu.ui.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,6 +92,7 @@ fun YouTubeLoginScreen(
     onCancel: () -> Unit
 ) {
     val strings = LocalStrings.current
+    val context = LocalContext.current
     var isLoading by remember { mutableStateOf(true) }
     // Chốt chặn: mỗi lần một trang tải xong đều kiểm tra cookie, và mỗi redirect có
     // thể kích hoạt vài lần `onPageFinished`. Không khoá lại thì cookie được đưa ra
@@ -146,10 +146,18 @@ fun YouTubeLoginScreen(
         runCatching { accountPicker.launch(intent) }
     }
 
-    // Chưa biết tài khoản nào thì hỏi ngay khi mở màn: người dùng thấy tên tài
-    // khoản của mình trước khi nhìn thấy trang Google, thay vì một ô email trống.
+    // Chưa biết tài khoản nào thì lấy tài khoản Google của máy. Một tài khoản: dùng
+    // luôn, không bắt người dùng chọn lại thứ hệ thống đã biết — đúng cảm giác "app
+    // thấy tài khoản của tôi". Nhiều tài khoản: mở bộ chọn để họ quyết định.
     LaunchedEffect(Unit) {
-        if (loginEmail == null) openAccountPicker()
+        if (loginEmail != null) return@LaunchedEffect
+        val accounts = runCatching {
+            AccountManager.get(context).getAccountsByType("com.google")
+        }.getOrDefault(emptyArray())
+        when {
+            accounts.size == 1 -> loginEmail = accounts.first().name
+            else -> openAccountPicker()
+        }
     }
 
     // Email có thể đến muộn (đọc danh tính YouTube sau khi màn hình đã mở). Chỉ điền

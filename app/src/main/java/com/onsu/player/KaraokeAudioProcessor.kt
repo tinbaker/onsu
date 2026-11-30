@@ -3,7 +3,6 @@ package com.onsu.player
 import android.content.Context
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -40,57 +39,90 @@ object KaraokeMode {
  * ghi vào **hai** kênh nên số kênh không đổi; nhờ vậy bật/tắt giữa bài không
  * khiến AudioSink phải cấu hình lại.
  *
- * Chỉ xử lý PCM 16-bit stereo. Bài mono hoặc định dạng khác đi qua nguyên vẹn —
- * với mono thì hai kênh bằng nhau, `L - R` sẽ ra im lặng.
+ * **Vì sao implement thẳng `AudioProcessor` thay vì `BaseAudioProcessor`:**
+ * bản trước dựa vào `replaceOutputBuffer`, và Media3 có lúc trả lại chính buffer
+ * đầu vào làm buffer ra. Khi bật karaoke, việc ghi đè in-place + flip sai vị trí
+ * làm pipeline không có dữ liệu để hút → player đứng im. Ở đây processor sở hữu
+ * buffer riêng, `getOutput()` chỉ trả một lần, nên hợp đồng rõ ràng.
  */
-class KaraokeAudioProcessor : BaseAudioProcessor() {
-    private var channelCount = 0
+class KaraokeAudioProcessor : AudioProcessor {
 
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        channelCount = if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT) {
-            inputAudioFormat.channelCount
+    private var outputFormat = AudioProcessor.AudioFormat.NOT_SET
+    private var scratch: ByteBuffer = AudioProcessor.EMPTY_BUFFER
+    private var output: ByteBuffer = AudioProcessor.EMPTY_BUFFER
+    private var inputEnded = false
+
+    override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        outputFormat = if (
+            inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.channelCount == 2
+        ) {
+            inputAudioFormat
         } else {
-            0
+            AudioProcessor.AudioFormat.NOT_SET
         }
-        return inputAudioFormat
+        scratch = AudioProcessor.EMPTY_BUFFER
+        output = AudioProcessor.EMPTY_BUFFER
+        inputEnded = false
+        return outputFormat
     }
 
-    override fun isActive(): Boolean = channelCount == 2
+    override fun isActive(): Boolean = outputFormat != AudioProcessor.AudioFormat.NOT_SET
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
-        if (!KaraokeMode.enabled.value || channelCount != 2 || remaining < 2 * Short.SIZE_BYTES) {
-            val output = replaceOutputBuffer(remaining)
-            // Media3 có thể tái sử dụng chính buffer đầu vào làm buffer đầu ra. Khi đó
-            // `put(inputBuffer)` ném "The source buffer is this buffer" (Buffer.put
-            // không cho nguồn trùng đích) dù dữ liệu đã nằm sẵn trong buffer.
-            if (output === inputBuffer) {
-                output.position(remaining)
-            } else {
-                output.put(inputBuffer)
+        if (remaining == 0) return
+
+        if (scratch.capacity() < remaining) {
+            scratch = ByteBuffer.allocateDirect(remaining).order(ByteOrder.nativeOrder())
+        } else {
+            scratch.clear()
+        }
+        scratch.order(ByteOrder.nativeOrder())
+
+        if (!KaraokeMode.enabled.value) {
+            scratch.put(inputBuffer)
+        } else {
+            val input = inputBuffer.order(ByteOrder.nativeOrder())
+            while (input.remaining() >= 2 * Short.SIZE_BYTES) {
+                val left = input.short.toInt()
+                val right = input.short.toInt()
+                val centreRemoved = centreRemovedSample(left, right)
+                scratch.putShort(centreRemoved)
+                scratch.putShort(centreRemoved)
             }
-            output.flip()
-            return
+            if (input.hasRemaining()) {
+                scratch.put(input)
+            }
         }
 
-        val output = replaceOutputBuffer(remaining)
-        val input = inputBuffer.order(ByteOrder.nativeOrder()).asShortBuffer()
-        val out = output.order(ByteOrder.nativeOrder()).asShortBuffer()
+        inputBuffer.position(inputBuffer.limit())
+        scratch.flip()
+        output = scratch
+    }
 
-        while (input.remaining() >= 2) {
-            val left = input.get().toInt()
-            val right = input.get().toInt()
-            val centreRemoved = centreRemovedSample(left, right)
-            out.put(centreRemoved)
-            out.put(centreRemoved)
-        }
+    override fun queueEndOfStream() {
+        inputEnded = true
+    }
 
-        // Đánh dấu đã đọc hết đầu vào; BaseAudioProcessor không tự làm việc này khi
-        // ta đọc qua view ShortBuffer. Nếu đầu ra dùng chính buffer đầu vào, vị trí
-        // phải là `remaining` (không phải capacity) — nếu không Flip() sẽ đưa cả
-        // phần đệm rỗng vào AudioSink.
-        inputBuffer.position(if (output === inputBuffer) remaining else inputBuffer.limit())
-        output.flip()
+    override fun getOutput(): ByteBuffer {
+        val result = output
+        output = AudioProcessor.EMPTY_BUFFER
+        return result
+    }
+
+    override fun isEnded(): Boolean = inputEnded && output === AudioProcessor.EMPTY_BUFFER
+
+    override fun flush() {
+        output = AudioProcessor.EMPTY_BUFFER
+        inputEnded = false
+    }
+
+    override fun reset() {
+        outputFormat = AudioProcessor.AudioFormat.NOT_SET
+        scratch = AudioProcessor.EMPTY_BUFFER
+        output = AudioProcessor.EMPTY_BUFFER
+        inputEnded = false
     }
 }
 

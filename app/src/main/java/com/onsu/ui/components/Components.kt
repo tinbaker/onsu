@@ -3,6 +3,7 @@ package com.onsu.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -36,26 +37,10 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
+import com.onsu.ui.icons.Icons
+import com.onsu.ui.icons.OnsuIcons
 import androidx.compose.runtime.LaunchedEffect
 
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.QueueMusic
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -102,6 +87,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.layout.onSizeChanged
@@ -804,17 +791,8 @@ fun NowPlayingSheet(
 
             // Lời bài hát: đồng bộ thì highlight theo vị trí phát (bấm dòng để seek),
             // plain thì hiển thị văn bản. Không có lời → một dòng thông báo, không chiếm
-            // nhiều chỗ.
+            // nhiều chỗ. Không đặt tiêu đề "Lyrics": chính dòng chạy chữ đã nói lên điều đó.
             Spacer(modifier = Modifier.height(20.dp))
-
-            Text(
-                text = strings.lyricsTitle,
-                style = MixtapeTypography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp),
-                color = MixtapeTokens.TextSecondary,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
 
             when {
                 lyricsLoading -> {
@@ -867,35 +845,23 @@ fun NowPlayingSheet(
             // Karaoke: triệt giọng hát ở giữa. Chỉ hiện khi có lời đồng bộ — ngoài
             // ngữ cảnh hát theo thì nút này chỉ làm người dùng bối rối.
             if (lyrics?.synced == true && lyrics.lines.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
                 Row(
-                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedButton(
-                        onClick = { KaraokeMode.toggle() },
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.testTag("vocal_toggle")
-                    ) {
-                        Icon(
-                            imageVector = if (vocalsRemoved) Icons.Default.MicOff else Icons.Default.Mic,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (vocalsRemoved) strings.vocalOn else strings.vocalOff,
-                            style = MixtapeTypography.labelSmall.inheritColor
+                    Spacer(modifier = Modifier.weight(1f))
+                    LyricsPageIndicator(
+                        lyricsSelected = false,
+                        onSelectNowPlaying = {},
+                        onSelectLyrics = { showFullLyrics = true }
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        KaraokeToggle(
+                            vocalsRemoved = vocalsRemoved,
+                            onToggle = { KaraokeMode.toggle() }
                         )
                     }
                 }
-                Text(
-                    text = strings.vocalHint,
-                    style = MixtapeTypography.labelSmall,
-                    color = MixtapeTokens.TextSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -1710,7 +1676,6 @@ private fun LyricsPreview(
     positionProvider: () -> Long,
     onOpenFull: () -> Unit
 ) {
-    val strings = LocalStrings.current
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 48.dp.toPx() }
     var framePositionMs by remember { mutableLongStateOf(0L) }
@@ -1764,13 +1729,6 @@ private fun LyricsPreview(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
         )
-        Text(
-            text = strings.lyricsPreviewHint,
-            style = MixtapeTypography.labelSmall,
-            color = MixtapeTokens.TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
     }
 }
 
@@ -1812,28 +1770,29 @@ private fun FullLyricsPage(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("lyrics_back")) {
                 Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
+                    OnsuIcons.ArrowBack,
                     contentDescription = strings.close,
-                    tint = MixtapeTokens.TextPrimary
+                    tint = MixtapeTokens.TextPrimary,
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Text(
-                text = strings.lyricsTitle,
-                style = MixtapeTypography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MixtapeTokens.TextPrimary,
-                modifier = Modifier.weight(1f)
+            Spacer(modifier = Modifier.weight(1f))
+            // Thay cho tiêu đề "Lyrics": hai vạch cho biết đang ở trang nào.
+            LyricsPageIndicator(
+                lyricsSelected = true,
+                onSelectNowPlaying = onBack,
+                onSelectLyrics = {}
             )
-            IconButton(onClick = onToggleVocals, modifier = Modifier.size(48.dp).testTag("lyrics_vocal_toggle")) {
-                Icon(
-                    imageVector = if (vocalsRemoved) Icons.Default.MicOff else Icons.Default.Mic,
-                    contentDescription = if (vocalsRemoved) strings.vocalOn else strings.vocalOff,
-                    tint = if (vocalsRemoved) MixtapeTokens.AccentPrimary else MixtapeTokens.TextPrimary
-                )
-            }
+            Spacer(modifier = Modifier.weight(1f))
+            KaraokeToggle(
+                vocalsRemoved = vocalsRemoved,
+                onToggle = onToggleVocals,
+                testTag = "lyrics_vocal_toggle"
+            )
         }
 
         SyncedLyricsList(
@@ -1844,12 +1803,117 @@ private fun FullLyricsPage(
             modifier = Modifier.fillMaxWidth().weight(1f)
         )
 
-        Text(
-            text = strings.lyricsFullHint,
-            style = MixtapeTypography.labelSmall,
-            color = MixtapeTokens.TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+/**
+ * Hai vạch chỉ trang: trái là Now Playing, phải là lời đầy đủ.
+ *
+ * Vạch của trang đang xem dài và sáng; vạch còn lại ngắn và mờ. Cả hai đều bấm
+ * được (role Tab) nên không cần dòng chữ "gạt sang phải..." nữa.
+ */
+@Composable
+private fun LyricsPageIndicator(
+    lyricsSelected: Boolean,
+    onSelectNowPlaying: () -> Unit,
+    onSelectLyrics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalStrings.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier.testTag("lyrics_page_indicator")
+    ) {
+        PageBar(
+            selected = !lyricsSelected,
+            label = strings.nowPlaying,
+            onClick = onSelectNowPlaying,
+            testTag = "page_bar_now_playing"
+        )
+        PageBar(
+            selected = lyricsSelected,
+            label = strings.lyricsTitle,
+            onClick = onSelectLyrics,
+            testTag = "page_bar_lyrics"
+        )
+    }
+}
+
+@Composable
+private fun PageBar(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val width by animateDpAsState(
+        targetValue = if (selected) 26.dp else 10.dp,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "pageBarWidth"
+    )
+    val color by animateColorAsState(
+        targetValue = if (selected) {
+            MixtapeTokens.TextPrimary
+        } else {
+            MixtapeTokens.TextSecondary.copy(alpha = 0.45f)
+        },
+        animationSpec = tween(durationMillis = 220),
+        label = "pageBarColor"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(width = 32.dp, height = 40.dp)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .semantics { contentDescription = label }
+            .testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(width)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+    }
+}
+
+/** Nút micro của karaoke: chỉ icon, xám khi tắt, đỏ khi bật. */
+@Composable
+private fun KaraokeToggle(
+    vocalsRemoved: Boolean,
+    onToggle: () -> Unit,
+    testTag: String = "vocal_toggle"
+) {
+    val strings = LocalStrings.current
+    val tint by animateColorAsState(
+        targetValue = if (vocalsRemoved) MixtapeTokens.StateDanger else MixtapeTokens.TextSecondary,
+        animationSpec = tween(durationMillis = 180),
+        label = "karaokeTint"
+    )
+
+    IconButton(
+        onClick = onToggle,
+        modifier = Modifier
+            .size(44.dp)
+            .background(
+                color = if (vocalsRemoved) {
+                    MixtapeTokens.StateDanger.copy(alpha = 0.14f)
+                } else {
+                    Color.Transparent
+                },
+                shape = CircleShape
+            )
+            .testTag(testTag)
+    ) {
+        Icon(
+            imageVector = OnsuIcons.Mic,
+            contentDescription = if (vocalsRemoved) strings.vocalOn else strings.vocalOff,
+            tint = tint,
+            modifier = Modifier.size(21.dp)
         )
     }
 }
